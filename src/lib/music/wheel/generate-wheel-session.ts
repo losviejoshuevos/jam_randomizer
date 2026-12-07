@@ -49,12 +49,12 @@ export const WHEEL_DIFFICULTIES: readonly WheelDifficulty[] = [
   {
     id: 5,
     name: "Смело",
-    description: "Для опытных музыкантов: сложнее аккорды и заметно больше свободы.",
+    description: "Развитые фразы, варианты окончаний и контраст с сохранением характера жанра.",
   },
   {
     id: 6,
     name: "Эксперимент",
-    description: "Сложные аккорды, смелые заимствования и самые непредсказуемые переходы.",
+    description: "Развитые фразы и более смелые гармонические связи с понятными опорами и возвратом.",
   },
 ] as const;
 
@@ -74,7 +74,6 @@ const FORMS: ReadonlyArray<{
 
 function difficultySettings(
   difficulty: WheelDifficultyId,
-  seed: string,
 ): { complexity: Complexity; harmonicFreedom: HarmonicFreedom } {
   if (difficulty === 1) return { complexity: "easy", harmonicFreedom: "strict" };
   if (difficulty === 2) return { complexity: "easy", harmonicFreedom: "colorful" };
@@ -82,9 +81,7 @@ function difficultySettings(
   if (difficulty === 4) return { complexity: "medium", harmonicFreedom: "colorful" };
   if (difficulty === 6) return { complexity: "advanced", harmonicFreedom: "adventurous" };
 
-  return createSeededRandom(deriveSeed(seed, "difficulty:brave")).next() < 0.5
-    ? { complexity: "advanced", harmonicFreedom: "colorful" }
-    : { complexity: "medium", harmonicFreedom: "adventurous" };
+  return { complexity: "advanced", harmonicFreedom: "colorful" };
 }
 
 function sessionCode(styleId: string, seed: string, archetypeId?: string): string {
@@ -122,7 +119,7 @@ export function generateWheelSession({
   const mode = weightedChoice(profile.allowedModes, random);
   const meter = weightedChoice(profile.allowedMeters, random);
   const key = KEYS[Math.floor(random.next() * KEYS.length)] ?? "C";
-  const harmony = difficultySettings(difficulty, seed);
+  const harmony = difficultySettings(difficulty);
   const timing: GenerationSettings["timing"] = {
     sectionADurationSeconds: 150,
     sectionBDurationSeconds: 90,

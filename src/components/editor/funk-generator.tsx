@@ -1,5 +1,7 @@
 "use client";
 
+import { MAX_SECTION_CHORDS } from "@/lib/music/structure/develop-phrase";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -304,9 +306,9 @@ function recalculateEditedSession(session: JamSession): JamSession {
 
 function formatComplexity(complexity: Complexity): string {
   return {
-    easy: "простые аккорды",
-    medium: "средние аккорды",
-    advanced: "сложные аккорды",
+    easy: "простая гармония",
+    medium: "умеренное развитие",
+    advanced: "развитая гармония",
   }[complexity];
 }
 
@@ -584,7 +586,7 @@ function HarmonySectionCard({
               }
               className={`rounded-lg border border-white/15 px-2 py-2 text-xs font-bold text-white transition hover:border-[var(--accent)] hover:text-[var(--accent)] ${chord.durationBars === 1 && !halfBar && settings.meter === "4/4" ? "visible" : "invisible pointer-events-none"}`}
               disabled={
-                chord.durationBars !== 1 || halfBar || settings.meter !== "4/4"
+                section.chords.length >= MAX_SECTION_CHORDS || chord.durationBars !== 1 || halfBar || settings.meter !== "4/4"
               }
               onClick={() => onSplitChord(section.id, chord.id)}
               tabIndex={
@@ -639,11 +641,11 @@ function HarmonySectionCard({
         <div className="harmony-card-actions flex items-center gap-2">
           <button
             className="rounded-full border border-white/15 px-4 py-2 text-sm font-bold text-white transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:border-white/5 disabled:text-neutral-600"
-            disabled={section.chords.length >= 8}
+            disabled={section.chords.length >= MAX_SECTION_CHORDS}
             onClick={() => onAddChord(section.id)}
             title={
-              section.chords.length >= 8
-                ? "В теме уже максимальные 8 аккордов"
+              section.chords.length >= MAX_SECTION_CHORDS
+                ? `В теме уже максимальные ${MAX_SECTION_CHORDS} аккорда`
                 : "Добавить аккорд в конец темы"
             }
             type="button"
@@ -1343,6 +1345,10 @@ export function FunkGenerator() {
     );
     const targetChord = targetSection?.chords.find(({ id }) => id === chordId);
     if (!targetSection || !targetChord || targetChord.durationBars !== 1) return;
+    if (targetSection.chords.length >= MAX_SECTION_CHORDS) {
+      setError(`В одной теме может быть не больше ${MAX_SECTION_CHORDS} аккордов.`);
+      return;
+    }
     const draftSettings = sectionSettings[targetSection.label];
     const editingSettings: ResolvedGenerationSettings = {
       ...card.settings,
@@ -1397,8 +1403,8 @@ export function FunkGenerator() {
       ({ id }) => id === sectionId,
     );
     if (!targetSection) return;
-    if (targetSection.chords.length >= 8) {
-      setError("В одной теме может быть не больше 8 аккордов.");
+    if (targetSection.chords.length >= MAX_SECTION_CHORDS) {
+      setError(`В одной теме может быть не больше ${MAX_SECTION_CHORDS} аккордов.`);
       return;
     }
 
@@ -1826,9 +1832,9 @@ export function FunkGenerator() {
 
             <div className="text-sm text-[var(--muted)]">
               <div className="flex items-center">
-                <label htmlFor="chord-complexity">Сложность аккордов</label>
-                <FieldHelp label="Сложность аккордов">
-                  Определяет строение аккордов: от обычных трезвучий до аккордов с септимами, 9, 11 и 13 ступенями. Сами гармонические переходы эта настройка не меняет.
+                <label htmlFor="chord-complexity">Сложность гармонии</label>
+                <FieldHelp label="Сложность гармонии">
+                  Развивает последовательность и звучание аккордов: добавляет варианты фраз, подходы и контраст с учётом жанра. Высокий уровень сохраняет место для простых опор и повторений.
                 </FieldHelp>
               </div>
               <select

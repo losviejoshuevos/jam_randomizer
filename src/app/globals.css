@@ -1547,3 +1547,47 @@ body {
     font-size: clamp(0.62rem, 3.2vw, 0.88rem);
   }
 }
+
+/* Extended forms retain readable cells and scroll within the stage panel. */
+.stage-shell .stage-grid-extended {
+  overflow-y: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(8rem, 1fr);
+  align-content: start;
+}
+.stage-shell .stage-grid-extended .stage-card {
+  min-height: 8rem;
+  padding: 1.75rem 0.4rem 0.4rem;
+}
+.stage-shell .stage-grid-extended .stage-card.grid {
+  padding: 0;
+}
+.stage-shell .stage-grid-extended .stage-card.grid > div:not(.stage-bars) {
+  padding: 1.75rem 0.4rem 0.4rem;
+}
+.stage-shell .stage-grid-extended .stage-bars {
+  top: 0.3rem !important;
+  right: 0.3rem !important;
+  padding: 0.2rem 0.4rem !important;
+  font-size: 0.8rem !important;
+  line-height: 1;
+}
+.stage-shell .stage-grid-extended .stage-chord-symbol {
+  font-size: clamp(2rem, min(22cqw, 38cqh), 8rem);
+}
+.stage-shell .stage-grid-extended .stage-chord-symbol-long {
+  font-size: clamp(1.75rem, min(18cqw, 34cqh), 6.5rem);
+}
+.stage-shell .stage-grid-extended .stage-chord-symbol-extra-long {
+  font-size: clamp(1.4rem, min(14cqw, 28cqh), 5rem);
+}
+.stage-shell .stage-grid-extended .stage-chord-roman {
+  display: block;
+  font-size: 0.75rem;
+  margin-top: 0.3rem;
+}
+@media (min-width: 1280px) {
+  .stage-shell .stage-grid-extended {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

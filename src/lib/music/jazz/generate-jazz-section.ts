@@ -1,3 +1,4 @@
+import { developPhrase } from "../structure/develop-phrase";
 import { jazzArchetype, type JazzPattern } from "@/data/styles/jazz";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
@@ -181,6 +182,8 @@ function selectPattern(
   const selectable = distinct.length > 0 ? distinct : candidates;
   return weightedChoice(selectable.map((candidate) => {
     let weight = candidate.weight;
+      const rank = COMPLEXITY_RANK[candidate.minimumComplexity ?? "easy"];
+      if (settings.complexity !== "easy") weight *= 1 + rank * (settings.complexity === "advanced" ? 4 : 2);
     if (label === "A" && candidate.tags?.includes("hook")) weight *= 1.8;
     if (label === "B" && candidate.tags?.includes("release")) weight *= 1.5;
     if (label === "C" && candidate.tags?.includes("bridge")) weight *= 2;
@@ -199,11 +202,12 @@ export function generateJazzSection(request: {
   const { seed, settings, styleProfile, label, avoidSections = [] } = request;
   const random = createSeededRandom(deriveSeed(seed, `jazz:section:${label}`));
   const selected = selectPattern(styleProfile, settings, label, avoidSections, random);
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.functions }, settings, styleProfile, label, seed);
   let startBar = 0;
-  const chords: GeneratedChord[] = selected.roots.map((root, index) => {
-    const harmonicFunction = selected.functions[index] ?? "color";
+  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
+    const harmonicFunction = planned.functions[index] ?? "color";
     const roman = coloredRoman(root, harmonicFunction, selected, settings, random);
-    const durationBars = selected.durations[index] ?? 1;
+    const durationBars = planned.durations[index] ?? 1;
     const chord: GeneratedChord = {
       id: `chord-${deriveSeed(seed, `jazz:${label}:chord:${index}`)}`,
       source: "generated",
@@ -231,5 +235,7 @@ export function generateJazzSection(request: {
     },
     attempts: 1,
     usedFallback: selected.id.startsWith("jazz-fallback"),
+    fallbackReasons: selected.id.startsWith("jazz-fallback")
+      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
   };
 }

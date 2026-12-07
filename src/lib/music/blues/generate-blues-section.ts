@@ -1,3 +1,4 @@
+import { developPhrase } from "../structure/develop-phrase";
 import { bluesArchetype, type BluesPattern } from "@/data/styles/blues";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
@@ -138,6 +139,8 @@ function selectPattern(
   return weightedChoice(
     candidates.map((candidate) => {
       let weight = candidate.weight;
+      const rank = COMPLEXITY_RANK[candidate.minimumComplexity ?? "easy"];
+      if (settings.complexity !== "easy") weight *= 1 + rank * (settings.complexity === "advanced" ? 4 : 2);
       if (label === "A" && candidate.tags?.includes("base")) weight *= 1.7;
       if (label === "B" && candidate.tags?.includes("turnaround")) weight *= 1.5;
       if (label === "C" && (candidate.tags?.includes("riff") || candidate.tags?.includes("stop"))) weight *= 1.8;
@@ -157,16 +160,19 @@ export function generateBluesSection(request: {
   const { seed, settings, styleProfile, label } = request;
   const random = createSeededRandom(deriveSeed(seed, `blues:section:${label}`));
   const selected = selectPattern(styleProfile, settings, label, random);
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.roots.map(harmonicFunction) }, settings, styleProfile, label, seed);
   let startBar = 0;
-  const chords: GeneratedChord[] = selected.roots.map((root, index) => {
-    const roman = colorRoman(root, settings, random);
-    const durationBars = selected.durations[index] ?? 1;
+  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
+    const coloredRoot = planned.device?.kind === "jazz-blues" && /^[b#]?[ivIV]+7$/.test(root)
+      && random.next() < 0.72 ? root.replace(/7$/, root[0] === root[0].toLowerCase() ? "9" : "13") : root;
+    const roman = colorRoman(coloredRoot, settings, random);
+    const durationBars = planned.durations[index] ?? 1;
     const chord: GeneratedChord = {
       id: `chord-${deriveSeed(seed, `blues:${label}:chord:${index}`)}`,
       source: "generated",
       roman,
       renderedSymbol: renderRomanChord(roman, settings.key, settings.mode),
-      harmonicFunction: harmonicFunction(roman),
+      harmonicFunction: planned.functions[index] ?? harmonicFunction(roman),
       startBar,
       durationBars,
     };
@@ -193,6 +199,8 @@ export function generateBluesSection(request: {
       chords,
     },
     attempts: 1,
-    usedFallback: false,
+    usedFallback: selected.id.startsWith("fallback"),
+    fallbackReasons: selected.id.startsWith("fallback")
+      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
   };
 }

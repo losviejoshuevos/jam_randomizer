@@ -135,5 +135,6 @@ export function generateSession(
     },
     attempts: sectionAResult.attempts + sectionBResult.attempts,
     usedFallback: sectionAResult.usedFallback || sectionBResult.usedFallback,
+    fallbackReasons: [...(sectionAResult.fallbackReasons ?? []), ...(sectionBResult.fallbackReasons ?? [])],
   };
 }

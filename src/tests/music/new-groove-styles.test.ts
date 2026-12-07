@@ -1,3 +1,4 @@
+import { MAX_SECTION_CHORDS } from "@/lib/music/structure/develop-phrase";
 import { describe, expect, it } from "vitest";
 import {
   COUNTRY_ARCHETYPES,
@@ -111,7 +112,7 @@ describe("new groove-oriented styles", () => {
 
             const structures = expanded.sections.map((section) => {
               expect(section.chords.length).toBeGreaterThan(0);
-              expect(section.chords.length).toBeLessThanOrEqual(8);
+              expect(section.chords.length).toBeLessThanOrEqual(MAX_SECTION_CHORDS);
               expect(section.chords.reduce((sum, chord) => sum + chord.durationBars, 0)).toBe(section.bars);
               expect(section.chords.every(({ renderedSymbol }) => renderedSymbol.length > 0)).toBe(true);
               return section.chords.map(({ roman }) => roman.replace(/(?:maj7|maj9|6\/9|add9|sus2|sus4|7sus4|9sus4|13sus4|11|13|9|7|6)$/, "")).join("|");

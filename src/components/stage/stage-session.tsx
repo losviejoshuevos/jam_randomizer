@@ -96,9 +96,9 @@ function formatSectionSettings(section: JamSection): string {
   if (!settings) return "";
 
   const complexity = {
-    easy: "простые аккорды",
-    medium: "средние аккорды",
-    advanced: "сложные аккорды",
+    easy: "простая гармония",
+    medium: "умеренное развитие",
+    advanced: "развитая гармония",
   }[settings.complexity];
   const freedom = {
     strict: "строго в тональности",
@@ -122,7 +122,14 @@ function SectionGrid({
   beatPulse?: BeatPulse;
   showChordPulse?: boolean;
 }) {
+  const gridRef = useRef<HTMLDivElement>(null);
   const chordGroups = groupChordsForDisplay(section.chords);
+  useEffect(() => {
+    if (!activeChordId || chordGroups.length <= 8) return;
+    const active = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("[data-chord-id]") ?? [])
+      .find((element) => element.dataset.chordId === activeChordId);
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeChordId, chordGroups.length]);
   const densityClass =
     chordGroups.length === 1
       ? "stage-grid-single"
@@ -142,7 +149,7 @@ function SectionGrid({
         : "sm:grid-cols-2 xl:grid-cols-4";
 
   return (
-    <div className={`stage-section-grid grid h-full min-h-0 auto-rows-fr gap-2 sm:gap-3 ${columnClass} ${densityClass}`}>
+    <div ref={gridRef} className={`stage-section-grid grid h-full min-h-0 auto-rows-fr gap-2 sm:gap-3 ${columnClass} ${densityClass} ${chordGroups.length > 8 ? "stage-grid-extended" : ""}`}>
       {chordGroups.map((group) => {
         if (group.chords.length === 2) {
           return (
@@ -157,6 +164,7 @@ function SectionGrid({
                 <div
                   className={`relative flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden text-center [container-type:size] ${halfIndex === 0 ? "rounded-l-2xl border-r border-white/15" : "rounded-r-2xl"} ${compact ? "p-2 pt-9" : "p-3 pt-12 sm:p-5 sm:pt-16"}`}
                   key={chord.id}
+                  data-chord-id={chord.id}
                 >
                   {!compact &&
                   showChordPulse &&
@@ -196,6 +204,7 @@ function SectionGrid({
           <div
             className={`stage-card relative flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/10 p-2 text-center [container-type:size] ${compact ? "" : "p-3 sm:p-5"}`}
             key={group.id}
+            data-chord-id={chord.id}
           >
             {!compact &&
             showChordPulse &&
@@ -1618,11 +1627,15 @@ export function StageSession() {
           )}
         </div>
       </footer>
-      {guestMode && debugEnabled ? (
+      {debugEnabled ? (
         <aside className="fixed bottom-20 right-3 z-50 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--accent-cool)]/35 bg-black/90 p-3 text-xs shadow-2xl backdrop-blur sm:bottom-24 sm:right-6">
-          <p className="font-bold text-[var(--accent-cool)]">Диагностика ведомого экрана</p>
+          <p className="font-bold text-[var(--accent-cool)]">
+            Диагностика {guestMode ? "ведомого" : "ведущего"} экрана
+          </p>
           <p className="mt-1 text-neutral-400">
-            SSE: {roomConnected ? "онлайн" : "нет связи"} · RTT: {clockRoundTripMs === null ? "—" : `${clockRoundTripMs} мс`} · rev: {lastRoomState?.revision ?? "—"}
+            {guestMode
+              ? `SSE: ${roomConnected ? "онлайн" : "нет связи"} · RTT: ${clockRoundTripMs === null ? "—" : `${clockRoundTripMs} мс`} · rev: ${lastRoomState?.revision ?? "—"}`
+              : `Аудио: ${playback.running ? "работает" : playback.started ? "пауза" : "не запущено"} · подробные тайминги доступны при копировании`}
           </p>
           <button
             className="mt-2 rounded-full border border-white/20 px-3 py-1.5 font-bold transition hover:border-white active:scale-95"

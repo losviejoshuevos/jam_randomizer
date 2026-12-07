@@ -128,17 +128,34 @@ export function limitSessionHarmonicSpice(
   );
   const random = createSeededRandom(deriveSeed(seed, "funk:session-spice"));
   const kept = new Set<SpiceLocation>();
-  const remaining = [...mutableSpice];
-  while (kept.size < allowedMutableSpice && remaining.length > 0) {
+  // Treat adjacent ii–V / must-resolve events as one budget decision. A pair
+  // either survives together or both non-core events get safe replacements.
+  const groups: SpiceLocation[][] = [];
+  for (const location of mutableSpice) {
+    const previous = groups.at(-1)?.at(-1);
+    const section = sections[location.sectionIndex];
+    const previousChord = previous && section.chords[previous.chordIndex];
+    const linked = previous && previous.sectionIndex === location.sectionIndex
+      && previous.chordIndex + 1 === location.chordIndex
+      && previousChord && (
+        chordDefinition(previousChord, section, profile)?.tags?.includes("must-resolve")
+        || (/^[b#]?ii(?:7|9|11)/.test(previousChord.roman)
+          && section.chords[location.chordIndex].harmonicFunction === "dominant")
+      );
+    if (linked) groups.at(-1)!.push(location);
+    else groups.push([location]);
+  }
+  let remaining = groups;
+  while (remaining.length > 0) {
+    const affordable = remaining.filter(group => group.length <= allowedMutableSpice - kept.size);
+    if (!affordable.length) break;
     const selected = weightedChoice(
-      remaining.map((location) => ({
-        value: location,
-        weight: location.halfBar ? 12 : location.label === "A" ? 1 : 3,
-      })),
-      random,
+      affordable.map(group => ({ value: group,
+        weight: group.some(location => location.halfBar) ? 12 : group[0].label === "A" ? 1 : 3,
+      })), random,
     );
-    kept.add(selected);
-    remaining.splice(remaining.indexOf(selected), 1);
+    selected.forEach(location => kept.add(location));
+    remaining = remaining.filter(group => group !== selected);
   }
 
   return sections.map((section, sectionIndex) => ({

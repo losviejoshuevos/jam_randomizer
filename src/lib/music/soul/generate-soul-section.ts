@@ -1,3 +1,4 @@
+import { developPhrase } from "../structure/develop-phrase";
 import { soulArchetype, type SoulPattern } from "@/data/styles/soul";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
@@ -68,7 +69,7 @@ function weightedSuffix(root: string, settings: GenerationSettings, random: Rand
 }
 
 function colorRoman(rawRoot: string, settings: GenerationSettings, random: RandomSource): string {
-  if (rawRoot === "V7/V" || EXPLICIT_SUFFIX.test(rawRoot)) return rawRoot;
+  if (rawRoot.includes("/@") || rawRoot === "V7/V" || EXPLICIT_SUFFIX.test(rawRoot)) return rawRoot;
   return `${rawRoot}${weightedSuffix(rawRoot, settings, random)}`;
 }
 
@@ -155,7 +156,7 @@ function selectPattern(
   const distinctCandidates = candidates.filter(
     (candidate) => !avoidSections.some((section) => isTooSimilar(candidate, section)),
   );
-  if (distinctCandidates.length === 0 && avoidSections.length > 0) {
+  if (distinctCandidates.length === 0 && avoidSections.length > 0 && settings.complexity !== "advanced") {
     return fallbackPattern(settings, label);
   }
   const selectable = distinctCandidates.length > 0 ? distinctCandidates : candidates;
@@ -163,6 +164,8 @@ function selectPattern(
   return weightedChoice(
     selectable.map((candidate) => {
       let weight = candidate.weight;
+      const rank = COMPLEXITY_RANK[candidate.minimumComplexity ?? "easy"];
+      if (settings.complexity !== "easy") weight *= 1 + rank * (settings.complexity === "advanced" ? 4 : 2);
       if (label === "A" && (candidate.tags?.includes("hook") || candidate.tags?.includes("vamp"))) weight *= 1.7;
       if (label === "B" && candidate.tags?.includes("chorus")) weight *= 1.45;
       if (label === "C" && candidate.tags?.includes("bridge")) weight *= 2;
@@ -189,16 +192,17 @@ export function generateSoulSection(request: {
     random,
     avoidSections,
   );
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.roots.map(harmonicFunction) }, settings, styleProfile, label, seed);
   let startBar = 0;
-  const chords: GeneratedChord[] = selected.roots.map((root, index) => {
+  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
     const roman = colorRoman(root, settings, random);
-    const durationBars = selected.durations[index] ?? 1;
+    const durationBars = planned.durations[index] ?? 1;
     const chord: GeneratedChord = {
       id: `chord-${deriveSeed(seed, `soul:${label}:chord:${index}`)}`,
       source: "generated",
       roman,
       renderedSymbol: renderRomanChord(roman, settings.key, settings.mode),
-      harmonicFunction: harmonicFunction(roman),
+      harmonicFunction: planned.functions[index] ?? harmonicFunction(roman),
       startBar,
       durationBars,
     };
@@ -225,6 +229,8 @@ export function generateSoulSection(request: {
       chords,
     },
     attempts: 1,
-    usedFallback: false,
+    usedFallback: selected.id.startsWith("fallback"),
+    fallbackReasons: selected.id.startsWith("fallback")
+      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
   };
 }

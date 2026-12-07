@@ -1,3 +1,4 @@
+import { developPhrase } from "../structure/develop-phrase";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
   Complexity,
@@ -170,6 +171,8 @@ function selectPattern(
   return weightedChoice(
     selectable.map((candidate) => {
       let weight = candidate.weight;
+      const rank = COMPLEXITY_RANK[candidate.minimumComplexity ?? "easy"];
+      if (settings.complexity !== "easy") weight *= 1 + rank * (settings.complexity === "advanced" ? 4 : 2);
       if (label === "A" && candidate.tags?.includes("hook")) weight *= 1.7;
       if (label === "B" && candidate.tags?.includes("release")) weight *= 1.45;
       if (label === "C" && candidate.tags?.includes("bridge")) weight *= 1.8;
@@ -207,9 +210,10 @@ export function generateGrooveStyleSection(request: {
     config,
     random,
   );
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.functions }, settings, styleProfile, label, seed);
   let startBar = 0;
-  const chords: GeneratedChord[] = selected.roots.map((root, index) => {
-    const harmonicFunction = selected.functions[index] ?? "color";
+  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
+    const harmonicFunction = planned.functions[index] ?? "color";
     const roman = colorRoman(
       root,
       harmonicFunction,
@@ -218,7 +222,7 @@ export function generateGrooveStyleSection(request: {
       config,
       random,
     );
-    const durationBars = selected.durations[index] ?? 1;
+    const durationBars = planned.durations[index] ?? 1;
     const chord: GeneratedChord = {
       id: `chord-${deriveSeed(seed, `${config.styleId}:${label}:chord:${index}`)}`,
       source: "generated",
@@ -252,5 +256,7 @@ export function generateGrooveStyleSection(request: {
     },
     attempts: 1,
     usedFallback: selected.id.startsWith("groove-fallback"),
+    fallbackReasons: selected.id.startsWith("groove-fallback")
+      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
   };
 }

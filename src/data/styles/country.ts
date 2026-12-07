@@ -5,7 +5,8 @@ import { resolveGrooveStyleProfile, type GrooveRootDefinition } from "./groove-p
 const MAJOR: Mode[] = ["major"];
 const MINOR: Mode[] = ["minor"];
 const BOTH: Mode[] = ["major", "minor"];
-function p(id: string, roots: string[], functions: HarmonicFunction[], durations: number[], weight: number, modes: Mode[], sections: SectionLabel[], minimumFreedom: "strict" | "colorful" | "adventurous" = "strict", tags?: string[], allowedMeters?: Meter[]): GroovePattern { return { id, roots, functions, durations, weight, modes, sections, minimumFreedom, tags, allowedMeters }; }
+const DEVELOPED_PATTERNS = new Set(["honky-tonk-walk", "bakersfield-bridge", "americana-bridge", "country-waltz-bridge"]);
+function p(id: string, roots: string[], functions: HarmonicFunction[], durations: number[], weight: number, modes: Mode[], sections: SectionLabel[], minimumFreedom: "strict" | "colorful" | "adventurous" = "strict", tags?: string[], allowedMeters?: Meter[]): GroovePattern { return { id, roots, functions, durations, weight, modes, sections, minimumFreedom, minimumComplexity: DEVELOPED_PATTERNS.has(id) ? "medium" : "easy", tags, allowedMeters }; }
 
 const ENDINGS = [
   p("country-ending-major", ["IV", "V", "I"], ["predominant", "dominant", "tonic"], [1, 1, 2], 26, MAJOR, ["D"], "strict", ["ending"]),

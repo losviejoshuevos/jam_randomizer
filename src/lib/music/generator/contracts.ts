@@ -24,6 +24,7 @@ export interface GenerationResult<T> {
   value: T;
   attempts: number;
   usedFallback: boolean;
+  fallbackReasons?: string[];
 }
 
 export interface GenerateSessionRequest {

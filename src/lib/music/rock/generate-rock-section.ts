@@ -1,3 +1,4 @@
+import { developPhrase } from "../structure/develop-phrase";
 import { rockArchetype, type RockPattern } from "@/data/styles/rock";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
@@ -170,7 +171,7 @@ function rhythm(
       ? { roots, durations: [1, 1, 2] }
       : { roots, durations: [2, 1, 1] };
   }
-  return { roots, durations: [1, 1, 1, 1] };
+  return { roots, durations: roots.map(() => 1) };
 }
 
 export function generateRockSection(request: {
@@ -190,10 +191,11 @@ export function generateRockSection(request: {
     label,
     random,
   );
+  const planned = developPhrase({ ...selectedRhythm, functions: selectedRhythm.roots.map(chordFunction) }, settings, styleProfile, label, seed);
   let startBar = 0;
-  const chords: GeneratedChord[] = selectedRhythm.roots.map((root, index) => {
+  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
     const roman = coloredRoman(root, styleProfile, settings, label, pattern, random);
-    const durationBars = selectedRhythm.durations[index];
+    const durationBars = planned.durations[index];
     const chord: GeneratedChord = {
       id: `chord-${deriveSeed(seed, `rock:${label}:chord:${index}`)}`,
       source: "generated",
@@ -212,7 +214,7 @@ export function generateRockSection(request: {
       label,
       displayName: `Тема ${label}`,
       role: role(label),
-      bars: 4,
+      bars: startBar,
       repeats: 1,
       locked: false,
       generationSeed: seed,
@@ -225,6 +227,8 @@ export function generateRockSection(request: {
       chords,
     },
     attempts: 1,
-    usedFallback: false,
+    usedFallback: pattern.id.startsWith("fallback"),
+    fallbackReasons: pattern.id.startsWith("fallback")
+      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
   };
 }

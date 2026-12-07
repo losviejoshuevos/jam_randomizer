@@ -1,3 +1,4 @@
+import { MAX_SECTION_CHORDS } from "@/lib/music/structure/develop-phrase";
 import { describe, expect, it } from "vitest";
 import {
   BLUES_ARCHETYPES,
@@ -83,7 +84,7 @@ describe("Blues style", () => {
         for (const section of expanded.sections) {
           expect([4, 8, 12, 16]).toContain(section.bars);
           expect(section.chords.length).toBeGreaterThan(0);
-          expect(section.chords.length).toBeLessThanOrEqual(8);
+          expect(section.chords.length).toBeLessThanOrEqual(MAX_SECTION_CHORDS);
           expect(section.chords.reduce((sum, chord) => sum + chord.durationBars, 0)).toBe(section.bars);
         }
         expect(expanded.sections.find(({ label }) => label === "D")?.chords.at(-1)?.harmonicFunction).toBe("tonic");

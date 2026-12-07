@@ -1,3 +1,4 @@
+import { developPhrase } from "../structure/develop-phrase";
 import type { ChordDefinition, StyleProfile } from "../domain/style-profile";
 import type {
   GeneratedChord,
@@ -274,7 +275,7 @@ function createFallback(
   };
 }
 
-export function generateSectionB(
+function generateBaseSectionB(
   request: GenerateSectionBRequest,
 ): GenerationResult<JamSection> {
   const { seed, settings, styleProfile, sectionA } = request;
@@ -372,4 +373,34 @@ export function generateSectionB(
     attempts: styleProfile.validationRules.maximumGenerationAttempts,
     usedFallback: true,
   };
+}
+
+export function generateSectionB(request: GenerateSectionBRequest): GenerationResult<JamSection> {
+  const result = generateBaseSectionB(request);
+  if (request.styleProfile.generatorKind && request.styleProfile.generatorKind !== "generic") return result;
+  const section = result.value;
+  const planned = developPhrase({
+    roots: section.chords.map(c=>c.roman), durations: section.chords.map(c=>c.durationBars),
+    functions: section.chords.map(c=>c.harmonicFunction),
+  }, request.settings, request.styleProfile, section.label, request.seed);
+  if (!planned.device) return result;
+  let startBar=0;
+  const available = getAvailableChordDefinitions(request.styleProfile, request.settings);
+  const definitions = planned.roots.map((roman,index) => {
+    const exact = available.find(d=>d.roman===roman && d.harmonicFunction===planned.functions[index]);
+    if(exact) return exact;
+    const root = /^([b#]?[ivIV]+)/.exec(roman)?.[1];
+    return available.filter(d=>d.harmonicPool==="core" && /^([b#]?[ivIV]+)/.exec(d.roman)?.[1]===root)
+      .sort((a,b)=>b.weight-a.weight)[0];
+  });
+  if(definitions.some(d=>!d)) return result;
+  const chords: GeneratedChord[] = definitions.map((definition,index)=>{
+    const roman=definition!.roman;
+    const chord: GeneratedChord = { id: `chord-${deriveSeed(request.seed, `developed:${section.label}:${index}`)}`, source:"generated", roman,
+      renderedSymbol:renderRomanChord(roman,request.settings.key,request.settings.mode), harmonicFunction:definition!.harmonicFunction,
+      startBar,durationBars:planned.durations[index] };
+    startBar+=chord.durationBars;
+    return chord;
+  });
+  return {...result,value:{...section,bars:startBar,chords}};
 }
