@@ -11,6 +11,8 @@ import type {
   WeightedValue,
 } from "@/lib/music/domain/types";
 import { createSeededRandom, deriveSeed, weightedChoice } from "@/lib/music/random";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
+import { chooseArchetype } from "./archetype-fit";
 
 export type RockArchetypeId =
   | "classic-modal"
@@ -250,11 +252,12 @@ export function resolveRockStyleProfile(
   seed: string,
   requestedArchetypeId?: string,
   requestedTreatment?: RockChordTreatment,
+  fit?: PatternSettings,
 ): StyleProfile {
   const random = createSeededRandom(deriveSeed(seed, "rock:session-profile"));
   const archetypeId = requestedArchetypeId && ROCK_ARCHETYPES.some(({ id }) => id === requestedArchetypeId)
     ? requestedArchetypeId as RockArchetypeId
-    : weightedChoice(ROCK_ARCHETYPE_WEIGHTS, random);
+    : chooseArchetype(ROCK_ARCHETYPES, random, fit).id;
   const config = rockArchetype(archetypeId);
   const chordTreatment = requestedTreatment ?? weightedChoice(config.treatmentWeights, random);
   return {

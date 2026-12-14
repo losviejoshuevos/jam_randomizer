@@ -1,4 +1,5 @@
 import type { StyleProfile } from "@/lib/music/domain/style-profile";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
 import { funkStyleProfile } from "./funk";
 import {
   resolveRockStyleProfile,
@@ -105,35 +106,41 @@ export function styleDescriptor(styleId: string) {
   return STYLE_OPTIONS.find(({ id }) => id === styleId) ?? STYLE_OPTIONS[0];
 }
 
+/**
+ * `fit` names the mode, meter and level the session is generated for. A hidden
+ * sub-style is then chosen among those that have their own patterns for it;
+ * without it the sub-style is drawn from the style's plain weights.
+ */
 export function resolveStyleProfile(
   styleId: string,
   seed: string,
   archetypeId?: string,
   chordTreatment?: RockChordTreatment,
+  fit?: PatternSettings,
 ): StyleProfile {
   if (styleId === "rock") {
-    return resolveRockStyleProfile(seed, archetypeId, chordTreatment);
+    return resolveRockStyleProfile(seed, archetypeId, chordTreatment, fit);
   }
   if (styleId === "blues") {
-    return resolveBluesStyleProfile(seed, archetypeId);
+    return resolveBluesStyleProfile(seed, archetypeId, fit);
   }
   if (styleId === "soul") {
-    return resolveSoulStyleProfile(seed, archetypeId);
+    return resolveSoulStyleProfile(seed, archetypeId, fit);
   }
   if (styleId === "jazz") {
-    return resolveJazzStyleProfile(seed, archetypeId);
+    return resolveJazzStyleProfile(seed, archetypeId, fit);
   }
   if (styleId === "neo-soul") {
-    return resolveNeoSoulStyleProfile(seed, archetypeId);
+    return resolveNeoSoulStyleProfile(seed, archetypeId, fit);
   }
   if (styleId === "reggae") {
-    return resolveReggaeStyleProfile(seed, archetypeId);
+    return resolveReggaeStyleProfile(seed, archetypeId, fit);
   }
   if (styleId === "disco") {
-    return resolveDiscoStyleProfile(seed, archetypeId);
+    return resolveDiscoStyleProfile(seed, archetypeId, fit);
   }
   if (styleId === "country") {
-    return resolveCountryStyleProfile(seed, archetypeId);
+    return resolveCountryStyleProfile(seed, archetypeId, fit);
   }
   return funkStyleProfile;
 }

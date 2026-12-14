@@ -50,8 +50,11 @@ export function developPhrase(
     archetypeId: profile.archetypeId, role: label, meter: settings.meter, mode: settings.mode, target,
   });
   const finish = (roots: string[], durations: number[], functions: HarmonicFunction[], operation: DevelopmentDevice): DevelopedPhrase => {
+    // Every event must keep at least half a bar and sit on a bar half, or the
+    // stage cannot show it and the editor cannot set it.
     if (roots.length > MAX_SECTION_CHORDS || roots.length !== durations.length
-      || roots.length !== functions.length || durations.some(d=>d<=0 || !Number.isFinite(d))
+      || roots.length !== functions.length
+      || durations.some(d=>!Number.isFinite(d) || d<0.5 || !Number.isInteger(d*2))
       || (settings.meter === "3/4" && durations.some(d=>!Number.isInteger(d)))) return phrase;
     return { roots, durations, functions, device: operation };
   };

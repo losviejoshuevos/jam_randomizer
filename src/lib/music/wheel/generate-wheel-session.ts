@@ -114,12 +114,19 @@ export function generateWheelSession({
   difficulty: WheelDifficultyId;
   seed: string;
 }): WheelGenerationResult {
-  const profile = resolveStyleProfile(styleId, seed);
+  const styleRanges = resolveStyleProfile(styleId, seed);
   const random = createSeededRandom(deriveSeed(seed, "wheel:settings"));
-  const mode = weightedChoice(profile.allowedModes, random);
-  const meter = weightedChoice(profile.allowedMeters, random);
+  const mode = weightedChoice(styleRanges.allowedModes, random);
+  const meter = weightedChoice(styleRanges.allowedMeters, random);
   const key = KEYS[Math.floor(random.next() * KEYS.length)] ?? "C";
   const harmony = difficultySettings(difficulty);
+  // The first profile only names the modes and meters of the style. The hidden
+  // sub-style is chosen once they are known, so it brings its own patterns.
+  const profile = resolveStyleProfile(styleId, seed, undefined, undefined, {
+    mode,
+    meter,
+    ...harmony,
+  });
   const timing: GenerationSettings["timing"] = {
     sectionADurationSeconds: 150,
     sectionBDurationSeconds: 90,

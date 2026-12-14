@@ -1,32 +1,17 @@
 import { developPhrase } from "../structure/develop-phrase";
 import { rockArchetype, type RockPattern } from "@/data/styles/rock";
+import { FREEDOM_RANK } from "../domain/ranks";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
-  GeneratedChord,
   GenerationSettings,
-  HarmonicFreedom,
   HarmonicFunction,
   JamSection,
   SectionLabel,
-  SectionRole,
   Seed,
 } from "../domain/types";
 import type { GenerationResult } from "../generator/contracts";
+import { materializePatternSection } from "../patterns";
 import { createSeededRandom, deriveSeed, weightedChoice, type RandomSource } from "../random";
-import { renderRomanChord } from "../rendering/render-roman-chord";
-
-const FREEDOM_RANK: Record<HarmonicFreedom, number> = {
-  strict: 0,
-  colorful: 1,
-  adventurous: 2,
-};
-
-function role(label: SectionLabel): SectionRole {
-  if (label === "A") return "theme";
-  if (label === "B") return "development";
-  if (label === "C") return "bridge";
-  return "coda";
-}
 
 function genericFallbackPatterns(mode: GenerationSettings["mode"]): RockPattern[] {
   return mode === "minor"
@@ -192,43 +177,15 @@ export function generateRockSection(request: {
     random,
   );
   const planned = developPhrase({ ...selectedRhythm, functions: selectedRhythm.roots.map(chordFunction) }, settings, styleProfile, label, seed);
-  let startBar = 0;
-  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
-    const roman = coloredRoman(root, styleProfile, settings, label, pattern, random);
-    const durationBars = planned.durations[index];
-    const chord: GeneratedChord = {
-      id: `chord-${deriveSeed(seed, `rock:${label}:chord:${index}`)}`,
-      source: "generated",
-      roman,
-      renderedSymbol: renderRomanChord(roman, settings.key, settings.mode),
-      harmonicFunction: chordFunction(roman),
-      startBar,
-      durationBars,
-    };
-    startBar += durationBars;
-    return chord;
-  });
-  return {
-    value: {
-      id: `section-${deriveSeed(seed, `rock:${label}:id`)}`,
-      label,
-      displayName: `Тема ${label}`,
-      role: role(label),
-      bars: startBar,
-      repeats: 1,
-      locked: false,
-      generationSeed: seed,
-      harmonySettings: {
-        key: settings.key,
-        mode: settings.mode,
-        complexity: settings.complexity,
-        harmonicFreedom: settings.harmonicFreedom,
-      },
-      chords,
-    },
-    attempts: 1,
+  return materializePatternSection({
+    planned,
+    seed,
+    namespace: `rock:${label}`,
+    settings,
+    label,
+    archetypeId: styleProfile.archetypeId,
     usedFallback: pattern.id.startsWith("fallback"),
-    fallbackReasons: pattern.id.startsWith("fallback")
-      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
-  };
+    color: (root) => coloredRoman(root, styleProfile, settings, label, pattern, random),
+    functionOf: (_index, roman) => chordFunction(roman),
+  });
 }

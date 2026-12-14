@@ -26,6 +26,16 @@ export function barDurationMilliseconds(bpm: number, meter: Meter): number {
   return (60_000 / bpm) * beatsPerBar(meter);
 }
 
+/**
+ * The host restarts its square count at a theme handoff while the beat grid
+ * runs on. Followers keep the older anchor for the beats and count the square
+ * from this later one, or every longer theme would start half-way.
+ */
+export interface SquareAnchor {
+  anchorAtMs: number;
+  squareBeat: number;
+}
+
 export function synchronizedBeatPosition(options: {
   serverNowMs: number;
   anchorAtMs: number;
@@ -34,19 +44,45 @@ export function synchronizedBeatPosition(options: {
   anchorSquareBeat: number;
   meter: Meter;
   squareBeats: number;
+  squareAnchor?: SquareAnchor | null;
 }) {
   const elapsed = Math.max(0, options.serverNowMs - options.anchorAtMs);
   const elapsedBeats = Math.floor(elapsed / options.beatMilliseconds);
+  const squareElapsed = options.squareAnchor
+    ? Math.max(0, options.serverNowMs - options.squareAnchor.anchorAtMs)
+    : elapsed;
+  const squareElapsedBeats = Math.floor(
+    squareElapsed / options.beatMilliseconds,
+  );
   return {
     beatIndex:
       (options.anchorBeatIndex + elapsedBeats) % beatsPerBar(options.meter),
     squareBeat:
-      (options.anchorSquareBeat + elapsedBeats) % Math.max(1, options.squareBeats),
+      ((options.squareAnchor
+        ? options.squareAnchor.squareBeat
+        : options.anchorSquareBeat) +
+        squareElapsedBeats) %
+      Math.max(1, options.squareBeats),
     millisecondsUntilNextBeat: Math.max(
       16,
       options.beatMilliseconds - (elapsed % options.beatMilliseconds),
     ),
   };
+}
+
+/**
+ * Clicks are scheduled this far ahead of the audio clock. A hidden tab limits
+ * timers to about once a second, so a shorter lead drops beats in the background.
+ */
+export const AUDIO_LOOKAHEAD_SECONDS = 1.2;
+
+/**
+ * A full-screen flash on every beat stays below three flashes per second
+ * (the photosensitivity safety limit) only while the beat is long enough.
+ * Faster tempos flash on the downbeat alone.
+ */
+export function screenFlashOnEveryBeat(bpm: number): boolean {
+  return 60_000 / bpm >= 350;
 }
 
 export function synchronizedRemainingSeconds(options: {

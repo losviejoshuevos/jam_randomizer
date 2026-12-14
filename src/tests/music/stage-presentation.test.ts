@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
+import type { JamChord } from "@/lib/music/domain/types";
 import {
+  AUDIO_LOOKAHEAD_SECONDS,
   barDurationMilliseconds,
   beatsPerBar,
   chordIdAtBeat,
   formatStageDuration,
   nextBeatIndex,
   nextSquareBeatIndex,
+  screenFlashOnEveryBeat,
   shouldShowNextSectionPreview,
   synchronizedBeatPosition,
   synchronizedRemainingSeconds,
+  type SquareAnchor,
 } from "@/lib/music/stage/presentation";
 
 describe("Stage presentation", () => {
@@ -92,6 +96,63 @@ describe("Stage presentation", () => {
       squareBeat: 2,
       millisecondsUntilNextBeat: 250,
     });
+  });
+
+  it("counts the follower square from the handoff anchor on a continuous grid", () => {
+    // Host: theme A of 4 bars, then theme B of 8 bars. The handoff snapshot
+    // anchors beat 0 / square beat 0 sixteen beats after the original start.
+    const beatMilliseconds = 600;
+    const start = { anchorAtMs: 0, anchorBeatIndex: 0, anchorSquareBeat: 0 };
+    const handoff: SquareAnchor = { anchorAtMs: 16 * beatMilliseconds, squareBeat: 0 };
+    const sectionB = [
+      { id: "b1", startBar: 0, durationBars: 2 },
+      { id: "b2", startBar: 2, durationBars: 2 },
+      { id: "b3", startBar: 4, durationBars: 2 },
+      { id: "b4", startBar: 6, durationBars: 2 },
+    ] as JamChord[];
+    const chordAt = (squareBeat: number) =>
+      chordIdAtBeat(sectionB, squareBeat, "4/4", 8);
+
+    for (const beatsIntoB of [0, 1, 4, 8, 12, 15]) {
+      const serverNowMs = handoff.anchorAtMs + beatsIntoB * beatMilliseconds;
+      const position = synchronizedBeatPosition({
+        serverNowMs,
+        anchorAtMs: start.anchorAtMs,
+        beatMilliseconds,
+        anchorBeatIndex: start.anchorBeatIndex,
+        anchorSquareBeat: start.anchorSquareBeat,
+        meter: "4/4",
+        squareBeats: 32,
+        squareAnchor: handoff,
+      });
+      expect(position.squareBeat, `beat ${beatsIntoB}`).toBe(beatsIntoB);
+      expect(chordAt(position.squareBeat), `beat ${beatsIntoB}`).toBe(
+        chordAt(beatsIntoB),
+      );
+      expect(position.beatIndex, `beat ${beatsIntoB}`).toBe(beatsIntoB % 4);
+    }
+
+    // Without the handoff anchor the same grid points at the second half of the theme.
+    expect(synchronizedBeatPosition({
+      serverNowMs: handoff.anchorAtMs,
+      anchorAtMs: start.anchorAtMs,
+      beatMilliseconds,
+      anchorBeatIndex: 0,
+      anchorSquareBeat: 0,
+      meter: "4/4",
+      squareBeats: 32,
+    }).squareBeat).toBe(16);
+  });
+
+  it("keeps full-screen flashes below three per second", () => {
+    expect(screenFlashOnEveryBeat(40)).toBe(true);
+    expect(screenFlashOnEveryBeat(120)).toBe(true);
+    expect(screenFlashOnEveryBeat(171)).toBe(true);
+    expect(screenFlashOnEveryBeat(172)).toBe(false);
+    expect(screenFlashOnEveryBeat(240)).toBe(false);
+    // The lead covers a whole beat even at the fastest tempo, and a throttled one-second timer tick.
+    expect(AUDIO_LOOKAHEAD_SECONDS).toBeGreaterThan(60 / 240);
+    expect(AUDIO_LOOKAHEAD_SECONDS).toBeGreaterThan(1);
   });
 
   it("anchors a guest timer to the scheduled start instead of the update time", () => {

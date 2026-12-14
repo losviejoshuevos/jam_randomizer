@@ -11,7 +11,9 @@ import type {
   SectionLabel,
   WeightedValue,
 } from "@/lib/music/domain/types";
-import { createSeededRandom, deriveSeed, weightedChoice } from "@/lib/music/random";
+import { createSeededRandom, deriveSeed } from "@/lib/music/random";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
+import { chooseArchetype } from "./archetype-fit";
 
 export type BluesArchetypeId =
   | "classic-12"
@@ -219,11 +221,12 @@ const BASE_RULE = {
 export function resolveBluesStyleProfile(
   seed: string,
   requestedArchetypeId?: string,
+  fit?: PatternSettings,
 ): StyleProfile {
   const random = createSeededRandom(deriveSeed(seed, "blues:session-profile"));
   const archetypeId = requestedArchetypeId && BLUES_ARCHETYPES.some(({ id }) => id === requestedArchetypeId)
     ? requestedArchetypeId as BluesArchetypeId
-    : weightedChoice(BLUES_ARCHETYPE_WEIGHTS, random);
+    : chooseArchetype(BLUES_ARCHETYPES, random, fit).id;
   const config = bluesArchetype(archetypeId);
   return {
     id: "blues",

@@ -1,6 +1,7 @@
 import type { HarmonicFunction, Mode, SectionLabel } from "@/lib/music/domain/types";
 import type { GrooveArchetype, GrooveColorPalette, GroovePattern, GrooveStyleConfig } from "@/lib/music/groove/groove-style-types";
 import { resolveGrooveStyleProfile, type GrooveRootDefinition } from "./groove-profile";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
 
 const MAJOR: Mode[] = ["major"];
 const MINOR: Mode[] = ["minor"];
@@ -94,5 +95,5 @@ const ROOTS: GrooveRootDefinition[] = [
 
 export function discoArchetype(id: string) { return DISCO_ARCHETYPES.find((item) => item.id === id) ?? DISCO_ARCHETYPES[0]; }
 export const discoGrooveConfig: GrooveStyleConfig = { styleId: "disco", defaultArchetypeId: "classic-70s", archetype: discoArchetype, palette: DISCO_PALETTE };
-export function resolveDiscoStyleProfile(seed: string, requestedArchetypeId?: string) { return resolveGrooveStyleProfile({ styleId: "disco", name: "Disco", generatorKind: "disco", seed, requestedArchetypeId, archetypes: DISCO_ARCHETYPES, palette: DISCO_PALETTE, roots: ROOTS, allowedModes: [{ value: "minor", weight: 52 }, { value: "major", weight: 48 }], allowedMeters: [{ value: "4/4", weight: 100 }] }); }
+export function resolveDiscoStyleProfile(seed: string, requestedArchetypeId?: string, fit?: PatternSettings) { return resolveGrooveStyleProfile({ styleId: "disco", name: "Disco", generatorKind: "disco", seed, requestedArchetypeId, fit, archetypes: DISCO_ARCHETYPES, palette: DISCO_PALETTE, roots: ROOTS, allowedModes: [{ value: "minor", weight: 52 }, { value: "major", weight: 48 }], allowedMeters: [{ value: "4/4", weight: 100 }] }); }
 export const discoStyleDescriptor = { id: "disco", name: "Disco", bpmRange: { min: 98, max: 132 } } as const;

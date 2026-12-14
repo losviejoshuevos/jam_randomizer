@@ -1,6 +1,7 @@
 import type { HarmonicFunction, Mode, SectionLabel } from "@/lib/music/domain/types";
 import type { GrooveArchetype, GrooveColorPalette, GroovePattern, GrooveStyleConfig } from "@/lib/music/groove/groove-style-types";
 import { resolveGrooveStyleProfile, type GrooveRootDefinition } from "./groove-profile";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
 
 const MAJOR: Mode[] = ["major"];
 const MINOR: Mode[] = ["minor"];
@@ -105,8 +106,8 @@ export function neoSoulArchetype(id: string): GrooveArchetype {
 
 export const neoSoulGrooveConfig: GrooveStyleConfig = { styleId: "neo-soul", defaultArchetypeId: "neo-soul-vamp", archetype: neoSoulArchetype, palette: NEO_SOUL_PALETTE };
 
-export function resolveNeoSoulStyleProfile(seed: string, requestedArchetypeId?: string) {
-  return resolveGrooveStyleProfile({ styleId: "neo-soul", name: "Neo-Soul / R&B", generatorKind: "neo-soul", seed, requestedArchetypeId, archetypes: NEO_SOUL_ARCHETYPES, palette: NEO_SOUL_PALETTE, roots: ROOTS, allowedModes: [{ value: "minor", weight: 56 }, { value: "major", weight: 44 }] });
+export function resolveNeoSoulStyleProfile(seed: string, requestedArchetypeId?: string, fit?: PatternSettings) {
+  return resolveGrooveStyleProfile({ styleId: "neo-soul", name: "Neo-Soul / R&B", generatorKind: "neo-soul", seed, requestedArchetypeId, fit, archetypes: NEO_SOUL_ARCHETYPES, palette: NEO_SOUL_PALETTE, roots: ROOTS, allowedModes: [{ value: "minor", weight: 56 }, { value: "major", weight: 44 }] });
 }
 
 export const neoSoulStyleDescriptor = { id: "neo-soul", name: "Neo-Soul / R&B", bpmRange: { min: 56, max: 116 } } as const;

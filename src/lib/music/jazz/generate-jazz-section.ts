@@ -3,35 +3,38 @@ import { jazzArchetype, type JazzPattern } from "@/data/styles/jazz";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
   Complexity,
-  GeneratedChord,
   GenerationSettings,
-  HarmonicFreedom,
   HarmonicFunction,
   JamSection,
   SectionLabel,
-  SectionRole,
   Seed,
   WeightedValue,
 } from "../domain/types";
 import type { GenerationResult } from "../generator/contracts";
+import {
+  complexityWeight,
+  materializePatternSection,
+  positionalComparison,
+  selectPattern,
+} from "../patterns";
 import {
   createSeededRandom,
   deriveSeed,
   weightedChoice,
   type RandomSource,
 } from "../random";
-import { renderRomanChord } from "../rendering/render-roman-chord";
 
-const FREEDOM_RANK: Record<HarmonicFreedom, number> = { strict: 0, colorful: 1, adventurous: 2 };
-const COMPLEXITY_RANK: Record<Complexity, number> = { easy: 0, medium: 1, advanced: 2 };
 const EXPLICIT_SUFFIX = /(?:maj7#11|maj9#11|maj7|maj9|6\/9|add2|add4|add9|sus2|sus4|7sus4|9sus4|13sus4|13b9|7alt|7#9|7b9|7b5|dim7|dim|aug|11|13|9|7|6|5)$/;
 
-function role(label: SectionLabel): SectionRole {
-  if (label === "A") return "theme";
-  if (label === "B") return "development";
-  if (label === "C") return "bridge";
-  return "coda";
+function structuralRoot(roman: string): string {
+  return roman.replace(EXPLICIT_SUFFIX, "");
 }
+
+/**
+ * Jazz keeps a new theme from repeating an earlier one position by position:
+ * the same length with three of four roots in place counts as a repeat.
+ */
+const REPEATS_EARLIER_SECTION = positionalComparison(structuralRoot);
 
 function suffix(
   root: string,
@@ -140,56 +143,18 @@ function fallbackPattern(settings: GenerationSettings, label: SectionLabel): Jaz
   };
 }
 
-function structuralRoot(roman: string): string {
-  return roman.replace(EXPLICIT_SUFFIX, "");
-}
-
-function isTooSimilar(pattern: JazzPattern, section: JamSection): boolean {
-  const candidate = pattern.roots.map(structuralRoot);
-  const previous = section.chords.map(({ roman }) => structuralRoot(roman));
-  if (candidate.join("|") === previous.join("|")) return true;
-  if (candidate.length !== previous.length) return false;
-  const overlap = candidate.filter((root, index) => root === previous[index]).length;
-  return overlap / candidate.length >= 0.75;
-}
-
-function candidatesFor(
-  profile: StyleProfile,
-  settings: GenerationSettings,
+/** A pattern weighs more for the themes its tags were written for. */
+function themeWeight(
+  pattern: JazzPattern,
   label: SectionLabel,
-): JazzPattern[] {
-  return jazzArchetype(profile.archetypeId ?? "swing-standard").patterns.filter(
-    (candidate) =>
-      candidate.modes.includes(settings.mode) &&
-      candidate.sections.includes(label) &&
-      (!candidate.allowedMeters || candidate.allowedMeters.includes(settings.meter)) &&
-      (settings.meter !== "3/4" || candidate.durations.every(Number.isInteger)) &&
-      FREEDOM_RANK[candidate.minimumFreedom] <= FREEDOM_RANK[settings.harmonicFreedom] &&
-      COMPLEXITY_RANK[candidate.minimumComplexity] <= COMPLEXITY_RANK[settings.complexity],
-  );
-}
-
-function selectPattern(
-  profile: StyleProfile,
-  settings: GenerationSettings,
-  label: SectionLabel,
-  avoidSections: readonly JamSection[],
-  random: RandomSource,
-): JazzPattern {
-  const candidates = candidatesFor(profile, settings, label);
-  if (candidates.length === 0) return fallbackPattern(settings, label);
-  const distinct = candidates.filter((candidate) => avoidSections.every((section) => !isTooSimilar(candidate, section)));
-  const selectable = distinct.length > 0 ? distinct : candidates;
-  return weightedChoice(selectable.map((candidate) => {
-    let weight = candidate.weight;
-      const rank = COMPLEXITY_RANK[candidate.minimumComplexity ?? "easy"];
-      if (settings.complexity !== "easy") weight *= 1 + rank * (settings.complexity === "advanced" ? 4 : 2);
-    if (label === "A" && candidate.tags?.includes("hook")) weight *= 1.8;
-    if (label === "B" && candidate.tags?.includes("release")) weight *= 1.5;
-    if (label === "C" && candidate.tags?.includes("bridge")) weight *= 2;
-    if (label === "D" && candidate.tags?.includes("ending")) weight *= 3;
-    return { value: candidate, weight };
-  }), random);
+  complexity: Complexity,
+): number {
+  let weight = complexityWeight(pattern.weight, pattern.minimumComplexity, complexity);
+  if (label === "A" && pattern.tags?.includes("hook")) weight *= 1.8;
+  if (label === "B" && pattern.tags?.includes("release")) weight *= 1.5;
+  if (label === "C" && pattern.tags?.includes("bridge")) weight *= 2;
+  if (label === "D" && pattern.tags?.includes("ending")) weight *= 3;
+  return weight;
 }
 
 export function generateJazzSection(request: {
@@ -201,41 +166,31 @@ export function generateJazzSection(request: {
 }): GenerationResult<JamSection> {
   const { seed, settings, styleProfile, label, avoidSections = [] } = request;
   const random = createSeededRandom(deriveSeed(seed, `jazz:section:${label}`));
-  const selected = selectPattern(styleProfile, settings, label, avoidSections, random);
-  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.functions }, settings, styleProfile, label, seed);
-  let startBar = 0;
-  const chords: GeneratedChord[] = planned.roots.map((root, index) => {
-    const harmonicFunction = planned.functions[index] ?? "color";
-    const roman = coloredRoman(root, harmonicFunction, selected, settings, random);
-    const durationBars = planned.durations[index] ?? 1;
-    const chord: GeneratedChord = {
-      id: `chord-${deriveSeed(seed, `jazz:${label}:chord:${index}`)}`,
-      source: "generated",
-      roman,
-      renderedSymbol: renderRomanChord(roman, settings.key, settings.mode),
-      harmonicFunction,
-      startBar,
-      durationBars,
-    };
-    startBar += durationBars;
-    return chord;
-  });
-  return {
-    value: {
-      id: `section-${deriveSeed(seed, `jazz:${label}:id`)}`,
-      label,
-      displayName: `Тема ${label}`,
-      role: role(label),
-      bars: startBar,
-      repeats: 1,
-      locked: false,
-      generationSeed: seed,
-      harmonySettings: { key: settings.key, mode: settings.mode, complexity: settings.complexity, harmonicFreedom: settings.harmonicFreedom },
-      chords,
+  const config = jazzArchetype(styleProfile.archetypeId ?? "swing-standard");
+  const selected = selectPattern({
+    patterns: config.patterns,
+    settings,
+    label,
+    avoid: {
+      sections: avoidSections,
+      comparison: REPEATS_EARLIER_SECTION,
+      // A repeat of an earlier progression still beats the plain fallback.
+      noDistinctPolicy: "reuse-similar",
     },
-    attempts: 1,
+    fallback: fallbackPattern(settings, label),
+    weightOf: themeWeight,
+    random,
+  });
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.functions }, settings, styleProfile, label, seed);
+  return materializePatternSection({
+    planned,
+    seed,
+    namespace: `jazz:${label}`,
+    settings,
+    label,
+    archetypeId: styleProfile.archetypeId,
     usedFallback: selected.id.startsWith("jazz-fallback"),
-    fallbackReasons: selected.id.startsWith("jazz-fallback")
-      ? [`${settings.styleId}/${styleProfile.archetypeId}/${label}: no eligible distinct pattern for ${settings.mode}, ${settings.meter}, ${settings.complexity}/${settings.harmonicFreedom}`] : [],
-  };
+    color: (root, harmonicFunction) => coloredRoman(root, harmonicFunction, selected, settings, random),
+    functionOf: (index) => planned.functions[index] ?? "color",
+  });
 }

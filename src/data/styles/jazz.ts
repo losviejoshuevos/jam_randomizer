@@ -12,7 +12,9 @@ import type {
   SectionLabel,
   WeightedValue,
 } from "@/lib/music/domain/types";
-import { createSeededRandom, deriveSeed, weightedChoice } from "@/lib/music/random";
+import { createSeededRandom, deriveSeed } from "@/lib/music/random";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
+import { chooseArchetype } from "./archetype-fit";
 
 export type JazzArchetypeId =
   | "swing-standard"
@@ -213,11 +215,15 @@ const BASE_RULE = {
   requireLoopability: true,
 };
 
-export function resolveJazzStyleProfile(seed: string, requestedArchetypeId?: string): StyleProfile {
+export function resolveJazzStyleProfile(
+  seed: string,
+  requestedArchetypeId?: string,
+  fit?: PatternSettings,
+): StyleProfile {
   const random = createSeededRandom(deriveSeed(seed, "jazz:session-profile"));
   const archetypeId = requestedArchetypeId && JAZZ_ARCHETYPES.some(({ id }) => id === requestedArchetypeId)
     ? requestedArchetypeId as JazzArchetypeId
-    : weightedChoice(JAZZ_ARCHETYPE_WEIGHTS, random);
+    : chooseArchetype(JAZZ_ARCHETYPES, random, fit).id;
   const config = jazzArchetype(archetypeId);
   return {
     id: "jazz",

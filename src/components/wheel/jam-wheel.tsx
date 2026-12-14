@@ -2,19 +2,27 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { STYLE_OPTIONS, styleDescriptor } from "@/data/styles";
 import {
   CURRENT_SCHEMA_VERSION,
   MAX_RECENT_SESSIONS,
   type PersistedJamState,
 } from "@/lib/persistence/contracts";
-import { createJamPersistence } from "@/lib/persistence/local-storage";
+import {
+  createJamPersistence,
+  safeStorage,
+} from "@/lib/persistence/local-storage";
 import {
   generateWheelSession,
   WHEEL_DIFFICULTIES,
   type WheelDifficultyId,
 } from "@/lib/music/wheel/generate-wheel-session";
+import {
+  encodeSessionPayload,
+  SESSION_QUERY_KEY,
+} from "@/lib/sharing/session-payload";
+import type { JamSession } from "@/lib/music/domain/types";
 import {
   nextWheelStyle,
   WHEEL_STYLE_CYCLE_KEY,
@@ -28,6 +36,10 @@ const FIREWORK_SPARKS = Array.from({ length: 20 }, (_, index) => index);
 function randomSeed(): string {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return `wheel-${Date.now()}-${Math.random()}`;
+}
+
+function stageHref(session: JamSession): string {
+  return `/stage?${SESSION_QUERY_KEY}=${encodeURIComponent(encodeSessionPayload(session))}`;
 }
 
 function loadRemainingStyles(): string[] {
@@ -44,7 +56,9 @@ function loadRemainingStyles(): string[] {
 }
 
 function saveWheelSession(result: ReturnType<typeof generateWheelSession>) {
-  const persistence = createJamPersistence(window.localStorage);
+  const persistence = createJamPersistence(
+    safeStorage(() => window.localStorage),
+  );
   const loaded = persistence.load();
   const previous = loaded.ok ? loaded.value : null;
   const recentSessions = [
@@ -73,13 +87,23 @@ export function JamWheel() {
   const [rotation, setRotation] = useState(0);
   const [winner, setWinner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const runRef = useRef(0);
+  const timersRef = useRef<number[]>([]);
   const selectedDifficulty = useMemo(
     () => WHEEL_DIFFICULTIES.find(({ id }) => id === difficulty) ?? WHEEL_DIFFICULTIES[2],
     [difficulty],
   );
   const spinning = phase === "spinning";
   const busy = phase !== "idle";
+
+  // Leaving the page during a spin must not celebrate or navigate to the stage later.
+  useEffect(() => {
+    const timers = timersRef;
+    return () => {
+      for (const timer of timers.current) window.clearTimeout(timer);
+    };
+  }, []);
 
   function spin() {
     if (busy) return;
@@ -98,28 +122,40 @@ export function JamWheel() {
         difficulty,
         seed,
       });
+      // The stage opens a session straight from its link, so a refused storage
+      // only costs the local history: the jam still happens.
       const saved = saveWheelSession(result);
-      if (!saved.ok) {
-        throw new Error("Браузер не разрешил сохранить сессию.");
+      const saveDenied = !saved.ok;
+      if (!saveDenied) {
+        try {
+          window.localStorage.setItem(
+            WHEEL_STYLE_CYCLE_KEY,
+            JSON.stringify(cycle.remaining),
+          );
+        } catch {
+          // The style cycle is a convenience; the session itself is saved.
+        }
       }
-
-      window.localStorage.setItem(
-        WHEEL_STYLE_CYCLE_KEY,
-        JSON.stringify(cycle.remaining),
-      );
       runRef.current += 1;
       const turns = 18 + (runRef.current % 5);
       const target = rotation + turns * 360 - styleIndex * SEGMENT_ANGLE;
       setWinner(cycle.selected);
       setError(null);
+      setNotice(
+        saveDenied
+          ? "Браузер не разрешил сохранить сессию: она откроется только в этой вкладке."
+          : null,
+      );
       setPhase("spinning");
       setRotation(target);
 
-      window.setTimeout(() => setPhase("celebrating"), SPIN_DURATION_MS);
-      window.setTimeout(
-        () => router.push("/stage"),
-        SPIN_DURATION_MS + CELEBRATION_DURATION_MS,
-      );
+      timersRef.current = [
+        window.setTimeout(() => setPhase("celebrating"), SPIN_DURATION_MS),
+        window.setTimeout(
+          () => router.push(saveDenied ? stageHref(result.session) : "/stage"),
+          SPIN_DURATION_MS + CELEBRATION_DURATION_MS,
+        ),
+      ];
     } catch (spinError) {
       setError(
         spinError instanceof Error
@@ -245,6 +281,11 @@ export function JamWheel() {
             Стиль не повторится, пока колесо не переберёт все варианты.
           </p>
           {error ? <p className="mt-4 text-sm text-red-300">{error}</p> : null}
+          {notice ? (
+            <p className="mt-4 text-sm text-[var(--accent-cool)]" role="status">
+              {notice}
+            </p>
+          ) : null}
         </section>
       </div>
     </main>
