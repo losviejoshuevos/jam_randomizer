@@ -1,3 +1,4 @@
+import { MAX_SECTION_CHORDS } from "@/lib/music/structure/develop-phrase";
 import { describe, expect, it } from "vitest";
 import { SOUL_ARCHETYPES, resolveSoulStyleProfile } from "@/data/styles";
 import type {
@@ -84,7 +85,7 @@ describe("Soul style", () => {
 
             for (const section of expanded.sections) {
               expect(section.chords.length).toBeGreaterThan(0);
-              expect(section.chords.length).toBeLessThanOrEqual(8);
+              expect(section.chords.length).toBeLessThanOrEqual(MAX_SECTION_CHORDS);
               expect(section.chords.reduce((sum, chord) => sum + chord.durationBars, 0)).toBe(section.bars);
               expect(section.chords.every(({ renderedSymbol }) => renderedSymbol.length > 0)).toBe(true);
             }

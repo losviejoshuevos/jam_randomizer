@@ -5,6 +5,12 @@ import {
   WHEEL_DIFFICULTIES,
 } from "@/lib/music/wheel/generate-wheel-session";
 import { nextWheelStyle } from "@/lib/music/wheel/style-cycle";
+import {
+  CURRENT_SCHEMA_VERSION,
+  type PersistedJamState,
+} from "@/lib/persistence/contracts";
+import { createJamPersistence } from "@/lib/persistence/local-storage";
+import { decodeSessionPayload, encodeSessionPayload } from "@/lib/sharing/session-payload";
 
 describe("Jam wheel", () => {
   it("offers the six agreed difficulty levels", () => {
@@ -36,5 +42,32 @@ describe("Jam wheel", () => {
     expect(new Set([first.selected, second.selected, third.selected]).size).toBe(3);
     expect(third.remaining).toEqual([]);
     expect(nextWheelStyle(styles, third.remaining, 0).selected).toBe("funk");
+  });
+
+  it("saves a session the editor and the stage can open again", () => {
+    for (const { id } of STYLE_OPTIONS) {
+      const result = generateWheelSession({ styleId: id, difficulty: 6, seed: `wheel-saved-${id}` });
+      const state: PersistedJamState = {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        currentSession: result.session,
+        recentSessions: [result.session],
+        favoriteSessions: [result.session],
+        latestSettings: result.settings,
+        latestSectionSettings: result.sectionSettings,
+        appliedTimingSettings: result.settings,
+        selectedTheme: "dark",
+      };
+      const values = new Map<string, string>();
+      const persistence = createJamPersistence({
+        getItem: (key) => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, value),
+        removeItem: (key) => values.delete(key),
+      });
+
+      // The wheel stores the session it is about to open: the storage and link guards must let it through.
+      expect(persistence.save(state).ok, id).toBe(true);
+      expect(persistence.load(), id).toEqual({ ok: true, value: state });
+      expect(decodeSessionPayload(encodeSessionPayload(result.session)), id).toEqual(result.session);
+    }
   });
 });

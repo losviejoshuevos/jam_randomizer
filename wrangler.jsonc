@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jam-randomizer",
+  "compatibility_date": "2026-08-27",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "main": "vinext/server/fetch-handler",
+  "vars": {
+    "JAM_ROOM_TTL_SECONDS": "7200",
+    "LIVE_ROOMS_ENABLED": "true",
+    "NEXT_PUBLIC_LIVE_ROOMS_ENABLED": "true"
+  },
+  "assets": {
+    "directory": "dist/client",
+    "not_found_handling": "none",
+    "binding": "ASSETS"
+  },
+  "cache": {
+    "enabled": true
+  }
+}

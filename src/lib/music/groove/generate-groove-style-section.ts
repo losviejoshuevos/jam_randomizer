@@ -1,47 +1,43 @@
+import { developPhrase } from "../structure/develop-phrase";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
   Complexity,
-  GeneratedChord,
   GenerationSettings,
-  HarmonicFreedom,
   HarmonicFunction,
   JamSection,
   SectionLabel,
-  SectionRole,
   Seed,
 } from "../domain/types";
 import type { GenerationResult } from "../generator/contracts";
+import {
+  complexityWeight,
+  materializePatternSection,
+  positionalComparison,
+  selectPattern,
+} from "../patterns";
 import {
   createSeededRandom,
   deriveSeed,
   weightedChoice,
   type RandomSource,
 } from "../random";
-import { renderRomanChord } from "../rendering/render-roman-chord";
 import type {
   GrooveChordCategory,
   GroovePattern,
   GrooveStyleConfig,
 } from "./groove-style-types";
 
-const FREEDOM_RANK: Record<HarmonicFreedom, number> = {
-  strict: 0,
-  colorful: 1,
-  adventurous: 2,
-};
-const COMPLEXITY_RANK: Record<Complexity, number> = {
-  easy: 0,
-  medium: 1,
-  advanced: 2,
-};
 const EXPLICIT_SUFFIX = /(?:maj7#11|maj9#11|maj7|maj9|mMaj7|6\/9|add2|add4|add9|sus2|sus4|7sus4|9sus4|13sus4|13b9|7alt|7#9|7b9|7b5|dim7|dim|aug|11|13|9|7|6|5)$/;
 
-function sectionRole(label: SectionLabel): SectionRole {
-  if (label === "A") return "theme";
-  if (label === "B") return "development";
-  if (label === "C") return "bridge";
-  return "coda";
+function structuralRoot(roman: string): string {
+  return roman.replace(EXPLICIT_SUFFIX, "");
 }
+
+/**
+ * A groove style keeps a new theme from repeating an earlier one position by
+ * position: the same length with three of four roots in place is a repeat.
+ */
+const REPEATS_EARLIER_SECTION = positionalComparison(structuralRoot);
 
 function chordCategory(
   root: string,
@@ -67,19 +63,6 @@ function colorRoman(
   const category = chordCategory(rawRoot, harmonicFunction, pattern);
   const suffix = weightedChoice(config.palette[settings.complexity][category], random);
   return `${rawRoot}${suffix}`;
-}
-
-function structuralRoot(roman: string): string {
-  return roman.replace(EXPLICIT_SUFFIX, "");
-}
-
-function tooSimilar(pattern: GroovePattern, section: JamSection): boolean {
-  const candidate = pattern.roots.map(structuralRoot);
-  const previous = section.chords.map(({ roman }) => structuralRoot(roman));
-  if (candidate.join("|") === previous.join("|")) return true;
-  if (candidate.length !== previous.length || candidate.length === 0) return false;
-  const overlap = candidate.filter((root, index) => root === previous[index]).length;
-  return overlap / candidate.length >= 0.75;
 }
 
 function fallbackPattern(
@@ -141,43 +124,18 @@ function fallbackPattern(
   };
 }
 
-function selectPattern(
-  settings: GenerationSettings,
-  styleProfile: StyleProfile,
+/** A pattern weighs more for the themes its tags were written for. */
+function themeWeight(
+  pattern: GroovePattern,
   label: SectionLabel,
-  avoidSections: readonly JamSection[],
-  config: GrooveStyleConfig,
-  random: RandomSource,
-): GroovePattern {
-  const archetype = config.archetype(
-    styleProfile.archetypeId ?? config.defaultArchetypeId,
-  );
-  const candidates = archetype.patterns.filter(
-    (candidate) =>
-      candidate.modes.includes(settings.mode) &&
-      candidate.sections.includes(label) &&
-      (!candidate.allowedMeters || candidate.allowedMeters.includes(settings.meter)) &&
-      (settings.meter !== "3/4" || candidate.durations.every(Number.isInteger)) &&
-      FREEDOM_RANK[candidate.minimumFreedom] <= FREEDOM_RANK[settings.harmonicFreedom] &&
-      COMPLEXITY_RANK[candidate.minimumComplexity ?? "easy"] <=
-        COMPLEXITY_RANK[settings.complexity],
-  );
-  if (candidates.length === 0) return fallbackPattern(settings, label);
-  const distinct = candidates.filter((candidate) =>
-    avoidSections.every((section) => !tooSimilar(candidate, section)),
-  );
-  const selectable = distinct.length > 0 ? distinct : candidates;
-  return weightedChoice(
-    selectable.map((candidate) => {
-      let weight = candidate.weight;
-      if (label === "A" && candidate.tags?.includes("hook")) weight *= 1.7;
-      if (label === "B" && candidate.tags?.includes("release")) weight *= 1.45;
-      if (label === "C" && candidate.tags?.includes("bridge")) weight *= 1.8;
-      if (label === "D" && candidate.tags?.includes("ending")) weight *= 2.4;
-      return { value: candidate, weight };
-    }),
-    random,
-  );
+  complexity: Complexity,
+): number {
+  let weight = complexityWeight(pattern.weight, pattern.minimumComplexity, complexity);
+  if (label === "A" && pattern.tags?.includes("hook")) weight *= 1.7;
+  if (label === "B" && pattern.tags?.includes("release")) weight *= 1.45;
+  if (label === "C" && pattern.tags?.includes("bridge")) weight *= 1.8;
+  if (label === "D" && pattern.tags?.includes("ending")) weight *= 2.4;
+  return weight;
 }
 
 export function generateGrooveStyleSection(request: {
@@ -199,58 +157,40 @@ export function generateGrooveStyleSection(request: {
   const random = createSeededRandom(
     deriveSeed(seed, `${config.styleId}:section:${label}`),
   );
-  const selected = selectPattern(
-    settings,
-    styleProfile,
-    label,
-    avoidSections,
-    config,
-    random,
+  const archetype = config.archetype(
+    styleProfile.archetypeId ?? config.defaultArchetypeId,
   );
-  let startBar = 0;
-  const chords: GeneratedChord[] = selected.roots.map((root, index) => {
-    const harmonicFunction = selected.functions[index] ?? "color";
-    const roman = colorRoman(
+  const selected = selectPattern({
+    patterns: archetype.patterns,
+    settings,
+    label,
+    avoid: {
+      sections: avoidSections,
+      comparison: REPEATS_EARLIER_SECTION,
+      // A repeat of an earlier progression still beats the plain fallback.
+      noDistinctPolicy: "reuse-similar",
+    },
+    fallback: fallbackPattern(settings, label),
+    weightOf: themeWeight,
+    random,
+  });
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.functions }, settings, styleProfile, label, seed);
+  return materializePatternSection({
+    planned,
+    seed,
+    namespace: `${config.styleId}:${label}`,
+    settings,
+    label,
+    archetypeId: styleProfile.archetypeId,
+    usedFallback: selected.id.startsWith("groove-fallback"),
+    color: (root, harmonicFunction) => colorRoman(
       root,
       harmonicFunction,
       selected,
       settings,
       config,
       random,
-    );
-    const durationBars = selected.durations[index] ?? 1;
-    const chord: GeneratedChord = {
-      id: `chord-${deriveSeed(seed, `${config.styleId}:${label}:chord:${index}`)}`,
-      source: "generated",
-      roman,
-      renderedSymbol: renderRomanChord(roman, settings.key, settings.mode),
-      harmonicFunction,
-      startBar,
-      durationBars,
-    };
-    startBar += durationBars;
-    return chord;
+    ),
+    functionOf: (index) => planned.functions[index] ?? "color",
   });
-
-  return {
-    value: {
-      id: `section-${deriveSeed(seed, `${config.styleId}:${label}:id`)}`,
-      label,
-      displayName: `Тема ${label}`,
-      role: sectionRole(label),
-      bars: startBar,
-      repeats: 1,
-      locked: false,
-      generationSeed: seed,
-      harmonySettings: {
-        key: settings.key,
-        mode: settings.mode,
-        complexity: settings.complexity,
-        harmonicFreedom: settings.harmonicFreedom,
-      },
-      chords,
-    },
-    attempts: 1,
-    usedFallback: selected.id.startsWith("groove-fallback"),
-  };
 }

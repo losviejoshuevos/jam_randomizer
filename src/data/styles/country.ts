@@ -1,11 +1,13 @@
 import type { HarmonicFunction, Meter, Mode, SectionLabel } from "@/lib/music/domain/types";
 import type { GrooveArchetype, GrooveColorPalette, GroovePattern, GrooveStyleConfig } from "@/lib/music/groove/groove-style-types";
 import { resolveGrooveStyleProfile, type GrooveRootDefinition } from "./groove-profile";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
 
 const MAJOR: Mode[] = ["major"];
 const MINOR: Mode[] = ["minor"];
 const BOTH: Mode[] = ["major", "minor"];
-function p(id: string, roots: string[], functions: HarmonicFunction[], durations: number[], weight: number, modes: Mode[], sections: SectionLabel[], minimumFreedom: "strict" | "colorful" | "adventurous" = "strict", tags?: string[], allowedMeters?: Meter[]): GroovePattern { return { id, roots, functions, durations, weight, modes, sections, minimumFreedom, tags, allowedMeters }; }
+const DEVELOPED_PATTERNS = new Set(["honky-tonk-walk", "bakersfield-bridge", "americana-bridge", "country-waltz-bridge"]);
+function p(id: string, roots: string[], functions: HarmonicFunction[], durations: number[], weight: number, modes: Mode[], sections: SectionLabel[], minimumFreedom: "strict" | "colorful" | "adventurous" = "strict", tags?: string[], allowedMeters?: Meter[]): GroovePattern { return { id, roots, functions, durations, weight, modes, sections, minimumFreedom, minimumComplexity: DEVELOPED_PATTERNS.has(id) ? "medium" : "easy", tags, allowedMeters }; }
 
 const ENDINGS = [
   p("country-ending-major", ["IV", "V", "I"], ["predominant", "dominant", "tonic"], [1, 1, 2], 26, MAJOR, ["D"], "strict", ["ending"]),
@@ -110,9 +112,9 @@ const ROOTS: GrooveRootDefinition[] = [
 
 export function countryArchetype(id: string) { return COUNTRY_ARCHETYPES.find((item) => item.id === id) ?? COUNTRY_ARCHETYPES[0]; }
 export const countryGrooveConfig: GrooveStyleConfig = { styleId: "country", defaultArchetypeId: "honky-tonk", archetype: countryArchetype, palette: COUNTRY_PALETTE };
-export function resolveCountryStyleProfile(seed: string, requestedArchetypeId?: string) {
+export function resolveCountryStyleProfile(seed: string, requestedArchetypeId?: string, fit?: PatternSettings) {
   const requested = requestedArchetypeId && countryArchetype(requestedArchetypeId).id === requestedArchetypeId ? requestedArchetypeId : undefined;
-  const profile = resolveGrooveStyleProfile({ styleId: "country", name: "Country / Americana", generatorKind: "country", seed, requestedArchetypeId: requested, archetypes: COUNTRY_ARCHETYPES, palette: COUNTRY_PALETTE, roots: ROOTS, allowedModes: [{ value: "major", weight: 76 }, { value: "minor", weight: 24 }], allowedMeters: [{ value: "4/4", weight: 88 }, { value: "3/4", weight: 12 }] });
+  const profile = resolveGrooveStyleProfile({ styleId: "country", name: "Country / Americana", generatorKind: "country", seed, requestedArchetypeId: requested, fit, archetypes: COUNTRY_ARCHETYPES, palette: COUNTRY_PALETTE, roots: ROOTS, allowedModes: [{ value: "major", weight: 76 }, { value: "minor", weight: 24 }], allowedMeters: [{ value: "4/4", weight: 88 }, { value: "3/4", weight: 12 }] });
   if (profile.archetypeId === "country-waltz") profile.allowedMeters = [{ value: "3/4", weight: 90 }, { value: "4/4", weight: 10 }];
   return profile;
 }

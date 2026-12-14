@@ -1,6 +1,13 @@
 import { roomStore, type RoomStore } from "@/lib/realtime/room-store";
 import { publicRoomState, type StoredRoom } from "@/lib/realtime/room-types";
+import { isRoomId } from "@/lib/realtime/room-service";
 import { liveRoomsEnabled } from "@/lib/realtime/live-rooms-config";
+import {
+  acquireConnectionSlot,
+  clientAddress,
+  EVENT_STREAM_LIMIT,
+  releaseConnectionSlot,
+} from "@/lib/realtime/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,6 +34,16 @@ export async function GET(request: Request, context: RouteContext) {
       return new Response("Redis is not configured.", { status: 503 });
     }
     throw error;
+  }
+  if (!isRoomId(roomId)) {
+    return new Response("Room not found.", { status: 404 });
+  }
+  // Each stream holds a store subscription for minutes, so they are counted.
+  // The refusal has to be decided here: once the stream exists its status is
+  // already sent.
+  const streamKey = `rooms:events:${clientAddress(request)}`;
+  if (!acquireConnectionSlot(streamKey, EVENT_STREAM_LIMIT)) {
+    return new Response("Too many event streams.", { status: 429 });
   }
 
   const encoder = new TextEncoder();
@@ -58,6 +75,7 @@ export async function GET(request: Request, context: RouteContext) {
         if (livenessTimer) clearInterval(livenessTimer);
         if (lifetimeTimer) clearTimeout(lifetimeTimer);
         request.signal.removeEventListener("abort", closeStream);
+        releaseConnectionSlot(streamKey);
       };
 
       closeStream = () => {
@@ -117,10 +135,11 @@ export async function GET(request: Request, context: RouteContext) {
         }
       };
 
-      request.signal.addEventListener("abort", closeStream, { once: true });
-      unsubscribe = store.subscribe(roomId, applyRoom, closeStream);
-
+      // The slot was taken before the stream existed: any failure below
+      // closes the stream, and closing gives it back.
       try {
+        request.signal.addEventListener("abort", closeStream, { once: true });
+        unsubscribe = store.subscribe(roomId, applyRoom, closeStream);
         applyRoom(await store.get(roomId));
       } catch {
         closeStream();

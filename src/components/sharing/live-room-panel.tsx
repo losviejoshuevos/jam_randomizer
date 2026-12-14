@@ -1,7 +1,7 @@
 "use client";
 
 import QRCode from "qrcode";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JamSession } from "@/lib/music/domain/types";
 import { createLiveRoom } from "@/lib/realtime/room-client";
 import type { CreatedRoom } from "@/lib/realtime/room-types";
@@ -11,17 +11,49 @@ import { createSessionUrl, encodeSessionPayload } from "@/lib/sharing/session-pa
 
 interface LiveRoomPanelProps {
   session: JamSession;
+  /** The room this page is the host of, also after a reload. */
+  activeRoom?: CreatedRoom | null;
   onCreated: (room: CreatedRoom) => void;
 }
 
-export function LiveRoomPanel({ session, onCreated }: LiveRoomPanelProps) {
+const subscribeToOrigin = () => () => undefined;
+
+export function LiveRoomPanel({ session, activeRoom, onCreated }: LiveRoomPanelProps) {
   const enabled = liveRoomsEnabled();
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<CreatedRoom | null>(null);
   const [qr, setQr] = useState<string | null>(null);
-  const [guestUrl, setGuestUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const origin = useSyncExternalStore(
+    subscribeToOrigin,
+    () => window.location.origin,
+    () => "",
+  );
+  // A room that survived a reload keeps its musicians: it is reused, not
+  // replaced by a second one that would leave them behind.
+  const room = created ?? activeRoom ?? null;
+  const guestUrl = useMemo(
+    () =>
+      room && origin
+        ? createSessionUrl(session, origin, {
+            roomId: room.room.roomId,
+            guest: true,
+          })
+        : null,
+    [origin, room, session],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    dialogRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [open]);
 
   useEffect(() => {
     if (!guestUrl) return;
@@ -47,28 +79,18 @@ export function LiveRoomPanel({ session, onCreated }: LiveRoomPanelProps) {
       return;
     }
     setOpen(true);
-    if (created || busy) return;
+    if (room || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const room = await createLiveRoom(
+      const fresh = await createLiveRoom(
         session.id,
         session.timeline[0]?.durationSeconds ?? 0,
         encodeSessionPayload(session),
       );
-      setCreated(room);
-      saveActiveHostRoom(room);
-      setGuestUrl(
-        createSessionUrl(session, window.location.origin, {
-          roomId: room.room.roomId,
-          guest: true,
-        }),
-      );
-      sessionStorage.setItem(
-        `jam-room-host:${room.room.roomId}`,
-        room.hostToken,
-      );
-      onCreated(room);
+      setCreated(fresh);
+      saveActiveHostRoom(fresh);
+      onCreated(fresh);
     } catch {
       setError("Ведомые экраны сейчас недоступны. Мастерский Stage Mode продолжает работать.");
     } finally {
@@ -99,7 +121,7 @@ export function LiveRoomPanel({ session, onCreated }: LiveRoomPanelProps) {
       </button>
       {open ? (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Подключение ведомых экранов">
-          <div className="max-h-[96dvh] w-full max-w-5xl overflow-auto rounded-3xl border border-white/15 bg-[#161613] p-5 shadow-2xl sm:p-8">
+          <div ref={dialogRef} tabIndex={-1} className="max-h-[96dvh] w-full max-w-5xl overflow-auto rounded-3xl border border-white/15 bg-[#161613] p-5 shadow-2xl outline-none sm:p-8">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-bold uppercase tracking-[0.22em] text-[var(--accent)]">Живая комната</p>
@@ -109,7 +131,7 @@ export function LiveRoomPanel({ session, onCreated }: LiveRoomPanelProps) {
             </div>
             {busy ? <p className="mt-8 text-neutral-400">Создаю временную комнату…</p> : null}
             {error ? <p className="mt-6 rounded-xl bg-red-950/50 p-3 text-red-200">{error}</p> : null}
-            {created ? (
+            {room ? (
               <div className="mt-6">
                 <div className="grid gap-6 md:grid-cols-[minmax(360px,520px)_1fr] md:items-center">
                 {qr ? (
@@ -123,7 +145,7 @@ export function LiveRoomPanel({ session, onCreated }: LiveRoomPanelProps) {
                     Ведомые экраны получают текущую тему и переходы. Звук метронома остаётся только у ведущего.
                   </p>
                   <p className="mt-3 text-xs text-neutral-500">
-                    Хранилище: {created.storage === "upstash" ? "Upstash Redis" : "память локального сервера"}. Комната продлевается при активности и живёт до 12 часов.
+                    Хранилище: {room.storage === "upstash" ? "Upstash Redis" : "память локального сервера"}. Комната продлевается, пока ведущий на связи.
                   </p>
                   <button className="mt-5 rounded-full bg-[var(--accent)] px-5 py-3 font-bold text-black transition hover:brightness-110 active:scale-95" onClick={() => void copyGuestLink()} type="button">Скопировать гостевую ссылку</button>
                   <a className="mt-3 block text-sm font-bold text-[var(--accent-cool)] underline underline-offset-4 transition hover:text-white active:opacity-70" href={guestUrl ?? undefined} target="_blank" rel="noreferrer">

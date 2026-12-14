@@ -17,8 +17,9 @@ import type {
 import {
   createSeededRandom,
   deriveSeed,
-  weightedChoice,
 } from "@/lib/music/random";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
+import { chooseArchetype } from "./archetype-fit";
 
 export interface GrooveRootDefinition {
   root: string;
@@ -101,6 +102,7 @@ export function resolveGrooveStyleProfile(input: {
   roots: GrooveRootDefinition[];
   allowedMeters?: WeightedValue<Meter>[];
   allowedModes?: WeightedValue<Mode>[];
+  fit?: PatternSettings;
 }): StyleProfile {
   const random = createSeededRandom(
     deriveSeed(input.seed, `${input.styleId}:session-profile`),
@@ -109,13 +111,7 @@ export function resolveGrooveStyleProfile(input: {
     input.requestedArchetypeId &&
     input.archetypes.some(({ id }) => id === input.requestedArchetypeId)
       ? input.archetypes.find(({ id }) => id === input.requestedArchetypeId)!
-      : weightedChoice(
-          input.archetypes.map((archetype) => ({
-            value: archetype,
-            weight: archetype.weight,
-          })),
-          random,
-        );
+      : chooseArchetype(input.archetypes, random, input.fit);
 
   return {
     id: input.styleId,

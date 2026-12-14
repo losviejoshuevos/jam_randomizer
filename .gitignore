@@ -10,3 +10,6 @@ music_theory/*.pdf
 npm-debug.log*
 AGENTS.md
 CLAUDE.md
+/dist/
+.vinext/
+.wrangler/

@@ -1,4 +1,5 @@
 import type { JamSession } from "../music/domain/types";
+import { completeSession } from "../persistence/migrate-session";
 import { isJamSession } from "./session-payload";
 
 export const JAM_SESSION_FILE_EXTENSION = ".jam.json";
@@ -32,7 +33,9 @@ export function parseSessionFile(serialized: string): JamSession {
     ) {
       throw new Error("invalid");
     }
-    return file.session;
+    // Files outlive the schema they were made in: every theme arrives with
+    // its harmony settings.
+    return completeSession(file.session);
   } catch {
     throw new Error("Это не поддерживаемый файл Jam Randomizer.");
   }

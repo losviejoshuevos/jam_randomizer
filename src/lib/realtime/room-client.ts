@@ -9,6 +9,17 @@ async function responseJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** A request that hangs must not hold the host's queue forever. */
+const PUBLISH_TIMEOUT_MS = 8_000;
+
+const inflightByRoom = new Map<string, Promise<unknown>>();
+
+function timeoutSignal(): AbortSignal | undefined {
+  return typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(PUBLISH_TIMEOUT_MS)
+    : undefined;
+}
+
 export async function createLiveRoom(
   sessionId: string,
   remainingSeconds: number,
@@ -23,21 +34,37 @@ export async function createLiveRoom(
   );
 }
 
-export async function publishRoomState(
+/**
+ * Host requests for one room run one at a time. Two overlapping writes both
+ * read the same revision, and followers drop the second event as a duplicate,
+ * which leaves them on the older state until the next update.
+ */
+export function publishRoomState(
   roomId: string,
   hostToken: string,
   patch: RoomStatePatch,
 ): Promise<PublicRoomState> {
-  return responseJson<PublicRoomState>(
-    await fetch(`/api/rooms/${encodeURIComponent(roomId)}/state`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${hostToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(patch),
-    }),
-  );
+  const previous = inflightByRoom.get(roomId) ?? Promise.resolve();
+  const request = previous
+    .catch(() => undefined)
+    .then(() =>
+      fetch(`/api/rooms/${encodeURIComponent(roomId)}/state`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${hostToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(patch),
+        signal: timeoutSignal(),
+      }),
+    )
+    .then((response) => responseJson<PublicRoomState>(response));
+  const settled = request.catch(() => undefined);
+  inflightByRoom.set(roomId, settled);
+  void settled.finally(() => {
+    if (inflightByRoom.get(roomId) === settled) inflightByRoom.delete(roomId);
+  });
+  return request;
 }
 
 export async function getRoomState(roomId: string): Promise<PublicRoomState> {
@@ -56,17 +83,24 @@ export interface ServerClockSync {
 export async function measureServerClock(samples = 3): Promise<ServerClockSync> {
   const attempts: ServerClockSync[] = [];
   for (let index = 0; index < samples; index += 1) {
-    const startedAt = Date.now();
-    const response = await fetch(`/api/time?sample=${startedAt}-${index}`, {
-      cache: "no-store",
-    });
-    const { serverTimeMs } = await responseJson<{ serverTimeMs: number }>(response);
-    const receivedAt = Date.now();
-    attempts.push({
-      offsetMs: serverTimeMs - (startedAt + receivedAt) / 2,
-      roundTripMs: receivedAt - startedAt,
-    });
+    // One lost sample is a network hiccup; only losing all of them means
+    // the device clock has to stand in.
+    try {
+      const startedAt = Date.now();
+      const response = await fetch(`/api/time?sample=${startedAt}-${index}`, {
+        cache: "no-store",
+      });
+      const { serverTimeMs } = await responseJson<{ serverTimeMs: number }>(response);
+      const receivedAt = Date.now();
+      attempts.push({
+        offsetMs: serverTimeMs - (startedAt + receivedAt) / 2,
+        roundTripMs: receivedAt - startedAt,
+      });
+    } catch {
+      // Try the next sample.
+    }
   }
+  if (attempts.length === 0) throw new Error("room_clock_unavailable");
   return attempts.reduce((best, sample) =>
     sample.roundTripMs < best.roundTripMs ? sample : best,
   );
@@ -86,7 +120,12 @@ export function subscribeToRoom(
   source.onopen = () => onConnectionChange?.(true);
   source.onerror = () => onConnectionChange?.(false);
   source.addEventListener("state", (event) => {
-    onState(JSON.parse((event as MessageEvent<string>).data) as PublicRoomState);
+    // A torn frame must not take the whole stream down; the next snapshot repeats the state.
+    try {
+      onState(JSON.parse((event as MessageEvent<string>).data) as PublicRoomState);
+    } catch {
+      // Ignore the unreadable frame.
+    }
   });
   source.addEventListener("expired", () => {
     onExpired();

@@ -14,7 +14,11 @@ export function saveActiveHostRoom(room: CreatedRoom): ActiveHostRoom {
     hostToken: room.hostToken,
     storage: room.storage,
   };
-  window.sessionStorage.setItem(ACTIVE_HOST_ROOM_KEY, JSON.stringify(active));
+  try {
+    window.sessionStorage.setItem(ACTIVE_HOST_ROOM_KEY, JSON.stringify(active));
+  } catch {
+    // Without session storage the room only does not survive a reload.
+  }
   return active;
 }
 
@@ -35,5 +39,9 @@ export function loadActiveHostRoom(): ActiveHostRoom | null {
 }
 
 export function clearActiveHostRoom(): void {
-  window.sessionStorage.removeItem(ACTIVE_HOST_ROOM_KEY);
+  try {
+    window.sessionStorage.removeItem(ACTIVE_HOST_ROOM_KEY);
+  } catch {
+    // Nothing could have been stored.
+  }
 }

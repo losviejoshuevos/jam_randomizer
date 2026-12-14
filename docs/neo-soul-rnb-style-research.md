@@ -40,7 +40,7 @@ This is a compositional study, not a chart ranking. Twenty contrasting recording
 
 ## Generator constraints
 
-- Harmonic freedom changes roots and borrowed/secondary functions; complexity changes extensions.
+- Harmonic freedom controls permitted borrowed/secondary relationships; complexity also develops phrases and harmonic rhythm (see beta-feedback-harmony-plan.md).
 - Easy uses readable triads; medium widens to 6/7/9/sus; advanced adds 11, 13sus, maj7#11 and rare altered dominants.
 - Advanced retains plain and seventh chords instead of maximizing every suffix.
 - A is loopable and memorable. B/C contrast through function, center of gravity or harmonic rhythm.

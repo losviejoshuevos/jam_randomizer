@@ -1,6 +1,7 @@
 import type { HarmonicFunction, Mode, SectionLabel } from "@/lib/music/domain/types";
 import type { GrooveArchetype, GrooveColorPalette, GroovePattern, GrooveStyleConfig } from "@/lib/music/groove/groove-style-types";
 import { resolveGrooveStyleProfile, type GrooveRootDefinition } from "./groove-profile";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
 
 const MAJOR: Mode[] = ["major"];
 const MINOR: Mode[] = ["minor"];
@@ -98,5 +99,5 @@ const ROOTS: GrooveRootDefinition[] = [
 
 export function reggaeArchetype(id: string) { return REGGAE_ARCHETYPES.find((item) => item.id === id) ?? REGGAE_ARCHETYPES[0]; }
 export const reggaeGrooveConfig: GrooveStyleConfig = { styleId: "reggae", defaultArchetypeId: "roots-reggae", archetype: reggaeArchetype, palette: REGGAE_PALETTE };
-export function resolveReggaeStyleProfile(seed: string, requestedArchetypeId?: string) { return resolveGrooveStyleProfile({ styleId: "reggae", name: "Reggae / Dub", generatorKind: "reggae", seed, requestedArchetypeId, archetypes: REGGAE_ARCHETYPES, palette: REGGAE_PALETTE, roots: ROOTS, allowedModes: [{ value: "minor", weight: 54 }, { value: "major", weight: 46 }] }); }
+export function resolveReggaeStyleProfile(seed: string, requestedArchetypeId?: string, fit?: PatternSettings) { return resolveGrooveStyleProfile({ styleId: "reggae", name: "Reggae / Dub", generatorKind: "reggae", seed, requestedArchetypeId, fit, archetypes: REGGAE_ARCHETYPES, palette: REGGAE_PALETTE, roots: ROOTS, allowedModes: [{ value: "minor", weight: 54 }, { value: "major", weight: 46 }] }); }
 export const reggaeStyleDescriptor = { id: "reggae", name: "Reggae / Dub", bpmRange: { min: 62, max: 184 } } as const;

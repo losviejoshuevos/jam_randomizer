@@ -1,3 +1,4 @@
+import { COMPLEXITY_RANK } from "../domain/ranks";
 import type {
   ChordDefinition,
   HarmonicPool,
@@ -9,12 +10,6 @@ import type {
   HarmonicFunction,
 } from "../domain/types";
 import type { RandomSource } from "../random";
-
-const COMPLEXITY_RANK: Record<Complexity, number> = {
-  easy: 0,
-  medium: 1,
-  advanced: 2,
-};
 
 export function isComplexityAllowed(
   minimum: Complexity,

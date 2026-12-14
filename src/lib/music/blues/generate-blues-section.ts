@@ -1,44 +1,27 @@
+import { developPhrase } from "../structure/develop-phrase";
 import { bluesArchetype, type BluesPattern } from "@/data/styles/blues";
 import type { StyleProfile } from "../domain/style-profile";
 import type {
   Complexity,
-  GeneratedChord,
   GenerationSettings,
-  HarmonicFreedom,
   HarmonicFunction,
   JamSection,
   SectionLabel,
-  SectionRole,
   Seed,
   WeightedValue,
 } from "../domain/types";
 import type { GenerationResult } from "../generator/contracts";
+import {
+  complexityWeight,
+  materializePatternSection,
+  selectPattern,
+} from "../patterns";
 import {
   createSeededRandom,
   deriveSeed,
   weightedChoice,
   type RandomSource,
 } from "../random";
-import { renderRomanChord } from "../rendering/render-roman-chord";
-
-const FREEDOM_RANK: Record<HarmonicFreedom, number> = {
-  strict: 0,
-  colorful: 1,
-  adventurous: 2,
-};
-
-const COMPLEXITY_RANK: Record<Complexity, number> = {
-  easy: 0,
-  medium: 1,
-  advanced: 2,
-};
-
-function role(label: SectionLabel): SectionRole {
-  if (label === "A") return "theme";
-  if (label === "B") return "development";
-  if (label === "C") return "bridge";
-  return "coda";
-}
 
 function contextualRoot(root: string, settings: GenerationSettings): string {
   if (settings.mode !== "minor") return root;
@@ -101,6 +84,15 @@ function harmonicFunction(roman: string): HarmonicFunction {
   return "color";
 }
 
+/**
+ * The jazz-blues phrase device turns some of its sevenths into ninths or
+ * thirteenths before the usual coloring; it draws a random value per match.
+ */
+function developedRoot(root: string, jazzBlues: boolean, random: RandomSource): string {
+  const recolored = jazzBlues && /^[b#]?[ivIV]+7$/.test(root) && random.next() < 0.72;
+  return recolored ? root.replace(/7$/, root[0] === root[0].toLowerCase() ? "9" : "13") : root;
+}
+
 function fallbackPattern(settings: GenerationSettings, label: SectionLabel): BluesPattern {
   return {
     id: label === "D" ? "fallback-ending" : "fallback-12",
@@ -119,33 +111,18 @@ function fallbackPattern(settings: GenerationSettings, label: SectionLabel): Blu
   };
 }
 
-function selectPattern(
-  profile: StyleProfile,
-  settings: GenerationSettings,
+/** A pattern weighs more for the themes its tags were written for. */
+function themeWeight(
+  pattern: BluesPattern,
   label: SectionLabel,
-  random: RandomSource,
-): BluesPattern {
-  const config = bluesArchetype(profile.archetypeId ?? "classic-12");
-  const candidates = config.patterns.filter(
-    (candidate) =>
-      candidate.modes.includes(settings.mode) &&
-      candidate.sections.includes(label) &&
-      FREEDOM_RANK[candidate.minimumFreedom] <= FREEDOM_RANK[settings.harmonicFreedom] &&
-      COMPLEXITY_RANK[candidate.minimumComplexity] <= COMPLEXITY_RANK[settings.complexity],
-  );
-  if (candidates.length === 0) return fallbackPattern(settings, label);
-
-  return weightedChoice(
-    candidates.map((candidate) => {
-      let weight = candidate.weight;
-      if (label === "A" && candidate.tags?.includes("base")) weight *= 1.7;
-      if (label === "B" && candidate.tags?.includes("turnaround")) weight *= 1.5;
-      if (label === "C" && (candidate.tags?.includes("riff") || candidate.tags?.includes("stop"))) weight *= 1.8;
-      if (label === "D" && candidate.tags?.includes("ending")) weight *= 3;
-      return { value: candidate, weight };
-    }),
-    random,
-  );
+  complexity: Complexity,
+): number {
+  let weight = complexityWeight(pattern.weight, pattern.minimumComplexity, complexity);
+  if (label === "A" && pattern.tags?.includes("base")) weight *= 1.7;
+  if (label === "B" && pattern.tags?.includes("turnaround")) weight *= 1.5;
+  if (label === "C" && (pattern.tags?.includes("riff") || pattern.tags?.includes("stop"))) weight *= 1.8;
+  if (label === "D" && pattern.tags?.includes("ending")) weight *= 3;
+  return weight;
 }
 
 export function generateBluesSection(request: {
@@ -156,43 +133,25 @@ export function generateBluesSection(request: {
 }): GenerationResult<JamSection> {
   const { seed, settings, styleProfile, label } = request;
   const random = createSeededRandom(deriveSeed(seed, `blues:section:${label}`));
-  const selected = selectPattern(styleProfile, settings, label, random);
-  let startBar = 0;
-  const chords: GeneratedChord[] = selected.roots.map((root, index) => {
-    const roman = colorRoman(root, settings, random);
-    const durationBars = selected.durations[index] ?? 1;
-    const chord: GeneratedChord = {
-      id: `chord-${deriveSeed(seed, `blues:${label}:chord:${index}`)}`,
-      source: "generated",
-      roman,
-      renderedSymbol: renderRomanChord(roman, settings.key, settings.mode),
-      harmonicFunction: harmonicFunction(roman),
-      startBar,
-      durationBars,
-    };
-    startBar += durationBars;
-    return chord;
+  const config = bluesArchetype(styleProfile.archetypeId ?? "classic-12");
+  const selected = selectPattern({
+    patterns: config.patterns,
+    settings,
+    label,
+    fallback: fallbackPattern(settings, label),
+    weightOf: themeWeight,
+    random,
   });
-
-  return {
-    value: {
-      id: `section-${deriveSeed(seed, `blues:${label}:id`)}`,
-      label,
-      displayName: `Тема ${label}`,
-      role: role(label),
-      bars: startBar,
-      repeats: 1,
-      locked: false,
-      generationSeed: seed,
-      harmonySettings: {
-        key: settings.key,
-        mode: settings.mode,
-        complexity: settings.complexity,
-        harmonicFreedom: settings.harmonicFreedom,
-      },
-      chords,
-    },
-    attempts: 1,
-    usedFallback: false,
-  };
+  const planned = developPhrase({ roots: selected.roots, durations: selected.durations, functions: selected.roots.map(harmonicFunction) }, settings, styleProfile, label, seed);
+  return materializePatternSection({
+    planned,
+    seed,
+    namespace: `blues:${label}`,
+    settings,
+    label,
+    archetypeId: styleProfile.archetypeId,
+    usedFallback: selected.id.startsWith("fallback"),
+    color: (root) => colorRoman(developedRoot(root, planned.device?.kind === "jazz-blues", random), settings, random),
+    functionOf: (index, roman) => planned.functions[index] ?? harmonicFunction(roman),
+  });
 }

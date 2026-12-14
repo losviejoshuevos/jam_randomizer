@@ -4,20 +4,26 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { styleDescriptor } from "@/data/styles";
 import type { JamSection, JamSession, Meter } from "@/lib/music/domain/types";
-import { createJamPersistence } from "@/lib/persistence/local-storage";
+import {
+  createJamPersistence,
+  safeStorage,
+} from "@/lib/persistence/local-storage";
 import { RouteLink } from "@/components/ui/route-link";
 import { formatRomanChord } from "@/lib/music/rendering/format-roman-chord";
 import { groupChordsForDisplay } from "@/lib/music/rendering/group-chords-for-display";
 import {
+  AUDIO_LOOKAHEAD_SECONDS,
   barDurationMilliseconds,
   beatsPerBar,
   chordIdAtBeat,
   formatStageDuration,
   nextBeatIndex,
   nextSquareBeatIndex,
+  screenFlashOnEveryBeat,
   shouldShowNextSectionPreview,
   synchronizedBeatPosition,
   synchronizedRemainingSeconds,
+  type SquareAnchor,
 } from "@/lib/music/stage/presentation";
 import { LiveRoomPanel } from "@/components/sharing/live-room-panel";
 import {
@@ -50,6 +56,9 @@ interface BeatPulse {
   beatIndex: number;
   sequence: number;
   chordId: string | null;
+  /** The latest pulse that may light the whole screen; 0 while none has. */
+  flashSequence: number;
+  flashAccent: boolean;
 }
 
 interface GuestBeatSync {
@@ -57,6 +66,19 @@ interface GuestBeatSync {
   beatIndex: number;
   squareBeat: number;
 }
+
+/** The grid as it was on the beat where the host changed theme. */
+interface PendingHandoff {
+  beatIndex: number;
+  squareBeat: number;
+  beatAnchorAtMs: number | null;
+}
+
+const ROOM_CONNECTION_ERROR = "Связь комнаты с сервером потеряна.";
+const ROOM_SYNC_ERROR = "Не удалось синхронизировать ведомые экраны.";
+const METRONOME_AUDIO_ERROR = "Не удалось загрузить звук метронома.";
+/** Without a frame for this long, a visible page is treated like a hidden one. */
+const FRAME_STALL_MS = 200;
 
 interface AudioScheduleDiagnostic {
   beatIndex: number;
@@ -96,9 +118,9 @@ function formatSectionSettings(section: JamSection): string {
   if (!settings) return "";
 
   const complexity = {
-    easy: "простые аккорды",
-    medium: "средние аккорды",
-    advanced: "сложные аккорды",
+    easy: "простая гармония",
+    medium: "умеренное развитие",
+    advanced: "развитая гармония",
   }[settings.complexity];
   const freedom = {
     strict: "строго в тональности",
@@ -122,7 +144,14 @@ function SectionGrid({
   beatPulse?: BeatPulse;
   showChordPulse?: boolean;
 }) {
+  const gridRef = useRef<HTMLDivElement>(null);
   const chordGroups = groupChordsForDisplay(section.chords);
+  useEffect(() => {
+    if (!activeChordId || chordGroups.length <= 8) return;
+    const active = Array.from(gridRef.current?.querySelectorAll<HTMLElement>("[data-chord-id]") ?? [])
+      .find((element) => element.dataset.chordId === activeChordId);
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeChordId, chordGroups.length]);
   const densityClass =
     chordGroups.length === 1
       ? "stage-grid-single"
@@ -142,7 +171,7 @@ function SectionGrid({
         : "sm:grid-cols-2 xl:grid-cols-4";
 
   return (
-    <div className={`stage-section-grid grid h-full min-h-0 auto-rows-fr gap-2 sm:gap-3 ${columnClass} ${densityClass}`}>
+    <div ref={gridRef} className={`stage-section-grid grid h-full min-h-0 auto-rows-fr gap-2 sm:gap-3 ${columnClass} ${densityClass} ${chordGroups.length > 8 ? "stage-grid-extended" : ""}`}>
       {chordGroups.map((group) => {
         if (group.chords.length === 2) {
           return (
@@ -157,6 +186,7 @@ function SectionGrid({
                 <div
                   className={`relative flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden text-center [container-type:size] ${halfIndex === 0 ? "rounded-l-2xl border-r border-white/15" : "rounded-r-2xl"} ${compact ? "p-2 pt-9" : "p-3 pt-12 sm:p-5 sm:pt-16"}`}
                   key={chord.id}
+                  data-chord-id={chord.id}
                 >
                   {!compact &&
                   showChordPulse &&
@@ -196,6 +226,7 @@ function SectionGrid({
           <div
             className={`stage-card relative flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/10 p-2 text-center [container-type:size] ${compact ? "" : "p-3 sm:p-5"}`}
             key={group.id}
+            data-chord-id={chord.id}
           >
             {!compact &&
             showChordPulse &&
@@ -271,6 +302,8 @@ export function StageSession() {
     beatIndex: 0,
     sequence: 0,
     chordId: null,
+    flashSequence: 0,
+    flashAccent: false,
   });
   const [metronomeVolume, setMetronomeVolume] = useState(0.7);
   const [visualMetronomeMode, setVisualMetronomeMode] =
@@ -290,6 +323,9 @@ export function StageSession() {
   const [hostDisconnected, setHostDisconnected] = useState(false);
   const [roomTerminated, setRoomTerminated] = useState(false);
   const [exitChoiceOpen, setExitChoiceOpen] = useState(false);
+  // Changes when the host has to publish its grid again outside a theme or
+  // phase change, so the snapshot effect does not skip it as a duplicate.
+  const [roomResyncNonce, setRoomResyncNonce] = useState(0);
   const [playback, setPlayback] = useState<PlaybackState>({
     stepIndex: 0,
     remainingSeconds: 0,
@@ -318,12 +354,72 @@ export function StageSession() {
   const serverClockOffsetRef = useRef(0);
   const serverClockSynchronizedRef = useRef(false);
   const scheduledStartTimerRef = useRef<number | null>(null);
-  const pendingBeatAnchorAtMsRef = useRef<number | null>(null);
+  const pendingHandoffRef = useRef<PendingHandoff | null>(null);
   const lastObservedRoomBeatAnchorRef = useRef<string | null>(null);
+  const guestSquareAnchorRef = useRef<SquareAnchor | null>(null);
+  const nextBeatAudioTimeRef = useRef<number | null>(null);
+  const roomResyncPendingRef = useRef(false);
+  // A snapshot the followers never got goes out again on the next heartbeat
+  // the server answers.
+  const roomSyncPendingRef = useRef(false);
+  const flashEveryBeatRef = useRef(true);
+  const exitDialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     playbackRef.current = playback;
   }, [playback]);
+
+  useEffect(() => {
+    flashEveryBeatRef.current = session
+      ? screenFlashOnEveryBeat(session.bpm)
+      : true;
+  }, [session]);
+
+  useEffect(
+    () => () => {
+      if (scheduledStartTimerRef.current !== null) {
+        window.clearTimeout(scheduledStartTimerRef.current);
+        scheduledStartTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!exitChoiceOpen) return;
+    exitDialogRef.current?.focus();
+    // A click on the backdrop moves the focus out of the dialog.
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExitChoiceOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [exitChoiceOpen]);
+
+  // A running session must not let the stage screen dim or lock.
+  useEffect(() => {
+    if (!playback.running || !("wakeLock" in navigator)) return;
+    let wakeLock: WakeLockSentinel | null = null;
+    let released = false;
+    const request = async () => {
+      try {
+        wakeLock = await navigator.wakeLock.request("screen");
+        if (released) void wakeLock.release();
+      } catch {
+        // The browser refused the lock; the session still runs.
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void request();
+    };
+    void request();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      released = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      void wakeLock?.release().catch(() => {});
+    };
+  }, [playback.running]);
 
   useEffect(() => {
     if (!debugEnabled || !lastRoomState) return;
@@ -392,18 +488,25 @@ export function StageSession() {
   }, []);
 
   const triggerBeat = useCallback((beatIndex: number) => {
-    setBeatPulse((current) => ({
-      beatIndex,
-      sequence: current.sequence + 1,
-      chordId: activeSectionRef.current
-        ? chordIdAtBeat(
-            activeSectionRef.current.chords,
-            squareBeatRef.current,
-            activeMeterRef.current,
-            activeSectionRef.current.bars,
-          )
-        : null,
-    }));
+    setBeatPulse((current) => {
+      const sequence = current.sequence + 1;
+      const flashes = beatIndex === 0 || flashEveryBeatRef.current;
+
+      return {
+        beatIndex,
+        sequence,
+        chordId: activeSectionRef.current
+          ? chordIdAtBeat(
+              activeSectionRef.current.chords,
+              squareBeatRef.current,
+              activeMeterRef.current,
+              activeSectionRef.current.bars,
+            )
+          : null,
+        flashSequence: flashes ? sequence : current.flashSequence,
+        flashAccent: flashes ? beatIndex === 0 : current.flashAccent,
+      };
+    });
   }, []);
 
   useEffect(() => {
@@ -430,11 +533,16 @@ export function StageSession() {
         setPlayback(initialPlayback(session));
       } else if (room.phase === "playing" || room.phase === "paused") {
         const anchorAt = Date.parse(room.beatAnchorAt ?? room.updatedAt);
-        const remainingSeconds = synchronizedRemainingSeconds({
-          remainingAtAnchor: room.remainingSeconds,
-          anchorAtMs: anchorAt,
-          serverNowMs: Date.now(),
-        });
+        // A paused room holds the time left at the pause: the pause itself is
+        // not playing time and must not be subtracted again on return.
+        const remainingSeconds =
+          room.phase === "playing"
+            ? synchronizedRemainingSeconds({
+                remainingAtAnchor: room.remainingSeconds,
+                anchorAtMs: anchorAt,
+                serverNowMs: Date.now(),
+              })
+            : room.remainingSeconds;
         beatIndexRef.current = room.beatIndex;
         squareBeatRef.current = room.squareBeat;
         setPlayback({
@@ -472,12 +580,60 @@ export function StageSession() {
     const heartbeat = () => {
       void publishRoomState(hostRoom.room.roomId, hostRoom.hostToken, {
         heartbeat: true,
-      }).catch(() => setLoadError("Связь комнаты с сервером потеряна."));
+      })
+        .then(() => {
+          setLoadError((current) =>
+            current === ROOM_CONNECTION_ERROR ? null : current,
+          );
+          // Left alone, a snapshot lost while the server was out of reach
+          // would wait for the next theme or phase change, and the followers
+          // would stay online on the state from before the gap.
+          if (roomSyncPendingRef.current) {
+            roomSyncPendingRef.current = false;
+            roomResyncPendingRef.current = true;
+            setRoomResyncNonce((nonce) => nonce + 1);
+          }
+        })
+        .catch(() => setLoadError(ROOM_CONNECTION_ERROR));
     };
     heartbeat();
     const timer = window.setInterval(heartbeat, 10_000);
     return () => window.clearInterval(timer);
   }, [guestMode, hostRoom]);
+
+  // The OS can stop the audio clock while the page is hidden (a locked phone,
+  // another app). Without this the metronome stays silent until the host
+  // pauses and resumes by hand.
+  const resumeAudioClock = useCallback(() => {
+    const audioContext = audioContextRef.current;
+    if (
+      !audioContext ||
+      audioContext.state === "running" ||
+      audioContext.state === "closed" ||
+      !playbackRef.current.running ||
+      document.visibilityState !== "visible"
+    ) {
+      return;
+    }
+    void audioContext
+      .resume()
+      .then(() => {
+        if (!playbackRef.current.running) return;
+        // Followers kept the wall clock while the host audio clock stood
+        // still: publish the grid again so they restart from the next beat.
+        roomResyncPendingRef.current = true;
+        setRoomResyncNonce((nonce) => nonce + 1);
+      })
+      .catch(() => {
+        // Still suspended: the metronome resumes from the next explicit start.
+      });
+  }, []);
+
+  useEffect(() => {
+    document.addEventListener("visibilitychange", resumeAudioClock);
+    return () =>
+      document.removeEventListener("visibilitychange", resumeAudioClock);
+  }, [resumeAudioClock]);
 
   const prepareMetronomeAudio = useCallback(async () => {
     if (guestMode) return;
@@ -489,6 +645,7 @@ export function StageSession() {
       gain.connect(audioContext.destination);
       audioContextRef.current = audioContext;
       audioGainRef.current = gain;
+      audioContext.addEventListener("statechange", resumeAudioClock);
     }
 
     const audioContext = audioContextRef.current;
@@ -528,7 +685,7 @@ export function StageSession() {
       audioPreparationRef.current = null;
       throw error;
     }
-  }, [guestMode, metronomeVolume]);
+  }, [guestMode, metronomeVolume, resumeAudioClock]);
 
   useEffect(() => {
     const audioContext = audioContextRef.current;
@@ -536,6 +693,17 @@ export function StageSession() {
     if (!audioContext || !gain) return;
     gain.gain.setValueAtTime(metronomeVolume, audioContext.currentTime);
   }, [metronomeVolume]);
+
+  const prepareMetronomeForStart = async () => {
+    try {
+      await prepareMetronomeAudio();
+      setLoadError((current) =>
+        current === METRONOME_AUDIO_ERROR ? null : current,
+      );
+    } catch {
+      setLoadError(METRONOME_AUDIO_ERROR);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -574,7 +742,9 @@ export function StageSession() {
           return;
         }
       }
-      const loaded = createJamPersistence(window.localStorage).load();
+      const loaded = createJamPersistence(
+        safeStorage(() => window.localStorage),
+      ).load();
 
       if (!loaded.ok || !loaded.value?.currentSession) {
         setLoadError(
@@ -678,6 +848,11 @@ export function StageSession() {
         const anchorChanged =
           lastObservedRoomBeatAnchorRef.current !== state.beatAnchorAt;
         lastObservedRoomBeatAnchorRef.current = state.beatAnchorAt;
+        const nextSync = {
+          anchorAtMs: Date.parse(state.beatAnchorAt),
+          beatIndex: state.beatIndex,
+          squareBeat: state.squareBeat,
+        };
 
         // A section handoff stays on the same uninterrupted beat grid. Keep
         // that grid running instead of replaying its first beat when the SSE
@@ -688,12 +863,12 @@ export function StageSession() {
           !sessionChanged &&
           previousPlayback.running &&
           state.phase === "playing";
+        // The host restarts its square count at the handoff, so the square has
+        // to be counted from the handoff anchor rather than the older grid one.
+        guestSquareAnchorRef.current = keepContinuousGrid
+          ? { anchorAtMs: nextSync.anchorAtMs, squareBeat: nextSync.squareBeat }
+          : null;
         if (anchorChanged && !keepContinuousGrid) {
-          const nextSync = {
-            anchorAtMs: Date.parse(state.beatAnchorAt),
-            beatIndex: state.beatIndex,
-            squareBeat: state.squareBeat,
-          };
           setGuestBeatSync((current) =>
             current &&
             current.anchorAtMs === nextSync.anchorAtMs &&
@@ -753,6 +928,7 @@ export function StageSession() {
         anchorSquareBeat: guestBeatSync.squareBeat,
         meter: session.meter,
         squareBeats,
+        squareAnchor: guestSquareAnchorRef.current,
       });
       const { beatIndex, squareBeat } = position;
       beatIndexRef.current = beatIndex;
@@ -825,11 +1001,11 @@ export function StageSession() {
     let nextAudioBeatAt = nextVisualBeatAt;
     let nextAudioBeat = nextBeatIndex(beatIndexRef.current, session.meter);
     let animationFrameId = 0;
-    let schedulerStopped = false;
+    nextBeatAudioTimeRef.current = nextVisualBeatAt;
 
     const scheduleAudioAhead = () => {
       const now = audioContext.currentTime;
-      const scheduleUntil = now + 0.2;
+      const scheduleUntil = now + AUDIO_LOOKAHEAD_SECONDS;
 
       // If the browser suspended JavaScript longer than our look-ahead window,
       // skip missed clicks instead of playing them in a burst.
@@ -845,7 +1021,7 @@ export function StageSession() {
       }
     };
 
-    const advanceVisualBeat = () => {
+    const advanceVisualBeat = (beatAudioTime: number) => {
       const nextBeat = nextBeatIndex(
         beatIndexRef.current,
         session.meter,
@@ -871,7 +1047,6 @@ export function StageSession() {
         squareBeatRef.current = 0;
 
         if (nextPlayback.completed) {
-          schedulerStopped = true;
           stopScheduledBeatSounds();
           return true;
         }
@@ -880,10 +1055,17 @@ export function StageSession() {
         activeSectionRef.current =
           session.sections.find(({ id }) => id === nextStep?.sectionId) ??
           null;
-        pendingBeatAnchorAtMsRef.current =
-          serverClockSynchronizedRef.current
-            ? Date.now() + serverClockOffsetRef.current
-            : null;
+        // The anchor is the beat itself, not the moment this callback ran:
+        // a hidden tab only gets to run about once a second.
+        pendingHandoffRef.current = {
+          beatIndex: 0,
+          squareBeat: 0,
+          beatAnchorAtMs: serverClockSynchronizedRef.current
+            ? Date.now() +
+              serverClockOffsetRef.current -
+              (audioContext.currentTime - beatAudioTime) * 1_000
+            : null,
+        };
         triggerBeat(0);
         return false;
       }
@@ -892,33 +1074,50 @@ export function StageSession() {
       return false;
     };
 
-    const renderVisualBeat = () => {
-      // requestAnimationFrame ties the flash to the next painted frame. If a
-      // frame was missed, advance the musical position without firing several
-      // visible pulses at once.
+    // requestAnimationFrame ties the flash to the next painted frame. If a
+    // frame was missed, advance the musical position without firing several
+    // visible pulses at once.
+    const advanceTo = (audioNow: number): boolean => {
       let missedBeats = 0;
-      while (
-        audioContext.currentTime >= nextVisualBeatAt &&
-        missedBeats < 32
-      ) {
-        if (advanceVisualBeat()) return;
+      while (audioNow >= nextVisualBeatAt && missedBeats < 32) {
+        if (advanceVisualBeat(nextVisualBeatAt)) return true;
         nextVisualBeatAt += intervalSeconds;
+        nextBeatAudioTimeRef.current = nextVisualBeatAt;
         missedBeats += 1;
       }
+      return false;
+    };
 
-      if (!schedulerStopped) {
-        animationFrameId = window.requestAnimationFrame(renderVisualBeat);
-      }
+    // A visible page can stop receiving frames as well, on a display that went
+    // to sleep: the sound would go on while the beats and the theme handoffs
+    // stand still. The timer then keeps the position, as it does for a hidden one.
+    let lastFrameAt = performance.now();
+    const renderVisualBeat = () => {
+      lastFrameAt = performance.now();
+      if (advanceTo(audioContext.currentTime)) return;
+      animationFrameId = window.requestAnimationFrame(renderVisualBeat);
     };
 
     scheduleAudioAhead();
-    const audioSchedulerId = window.setInterval(scheduleAudioAhead, 25);
+    // A hidden page stops animation frames. Its throttled scheduler then keeps
+    // the musical position and the theme handoffs on time for the followers.
+    const audioSchedulerId = window.setInterval(() => {
+      scheduleAudioAhead();
+      if (
+        document.visibilityState === "hidden" ||
+        performance.now() - lastFrameAt > FRAME_STALL_MS
+      ) {
+        advanceTo(audioContext.currentTime);
+      }
+    }, 25);
     animationFrameId = window.requestAnimationFrame(renderVisualBeat);
 
     return () => {
-      schedulerStopped = true;
       window.clearInterval(audioSchedulerId);
       window.cancelAnimationFrame(animationFrameId);
+      nextBeatAudioTimeRef.current = null;
+      // A handoff is published by the effect of its own commit; none may wait for a later one.
+      pendingHandoffRef.current = null;
       stopScheduledBeatSounds();
     };
   }, [
@@ -1012,27 +1211,65 @@ export function StageSession() {
       : playback.started
         ? "paused"
         : "idle";
-  const hostSnapshotKey = `${hostPhase}:${playback.stepIndex}`;
+  const hostSnapshotKey = `${hostPhase}:${playback.stepIndex}:${roomResyncNonce}`;
 
   useEffect(() => {
-    if (!hostRoom || guestMode) return;
+    if (!hostRoom || guestMode || !session) return;
     if (lastPublishedSnapshotRef.current === hostSnapshotKey) return;
     lastPublishedSnapshotRef.current = hostSnapshotKey;
-    const beatAnchorAtMs = pendingBeatAnchorAtMsRef.current;
-    pendingBeatAnchorAtMsRef.current = null;
+    // A handoff names the beat it happened on: the scheduler may already have
+    // moved past it by the time this effect runs.
+    const handoff = pendingHandoffRef.current;
+    pendingHandoffRef.current = null;
+    let beatIndex = handoff?.beatIndex ?? beatIndexRef.current;
+    let squareBeat = handoff?.squareBeat ?? squareBeatRef.current;
+    let beatAnchorAtMs: number | null = handoff?.beatAnchorAtMs ?? null;
+    const audioContext = audioContextRef.current;
+    const nextBeatAt = nextBeatAudioTimeRef.current;
+
+    // After an audio interruption the host grid no longer matches the wall
+    // clock the followers kept: publish the first beat that is still ahead.
+    if (
+      roomResyncPendingRef.current &&
+      hostPhase === "playing" &&
+      audioContext &&
+      nextBeatAt !== null &&
+      serverClockSynchronizedRef.current
+    ) {
+      beatIndex = nextBeatIndex(beatIndexRef.current, session.meter);
+      squareBeat = nextSquareBeatIndex(
+        squareBeatRef.current,
+        session.meter,
+        activeSectionRef.current?.bars ?? 1,
+      );
+      beatAnchorAtMs =
+        Date.now() +
+        serverClockOffsetRef.current +
+        (nextBeatAt - audioContext.currentTime) * 1_000;
+    }
+    roomResyncPendingRef.current = false;
     void publishRoomState(hostRoom.room.roomId, hostRoom.hostToken, {
       phase: hostPhase,
       stepIndex: playbackRef.current.stepIndex,
       remainingSeconds: playbackRef.current.remainingSeconds,
-      beatIndex: beatIndexRef.current,
-      squareBeat: squareBeatRef.current,
+      beatIndex,
+      squareBeat,
       ...(beatAnchorAtMs === null ? {} : { beatAnchorAtMs }),
-    }).catch(() => setLoadError("Не удалось синхронизировать ведомые экраны."));
-  }, [guestMode, hostPhase, hostRoom, hostSnapshotKey]);
+    })
+      .then(() =>
+        setLoadError((current) =>
+          current === ROOM_SYNC_ERROR ? null : current,
+        ),
+      )
+      .catch(() => {
+        setLoadError(ROOM_SYNC_ERROR);
+        roomSyncPendingRef.current = true;
+      });
+  }, [guestMode, hostPhase, hostRoom, hostSnapshotKey, session]);
 
   if (!session) {
     return (
-      <main className="flex min-h-screen flex-col items-center justify-center gap-6 bg-black px-6 text-center">
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-black px-6 text-center">
         <p className="text-sm font-bold uppercase tracking-[0.28em] text-[var(--accent)]">
           Сценический режим
         </p>
@@ -1055,16 +1292,53 @@ export function StageSession() {
   const departingSection = session.sections.find(
     ({ id }) => id === departingSectionId,
   );
+  const editorHref = sharedPayload
+    ? `/?${SESSION_QUERY_KEY}=${encodeURIComponent(sharedPayload)}`
+    : "/";
+
+  // Errors raised while a session is on screen (metronome audio, room sync,
+  // a broken session from the host) have nowhere else to be seen.
+  const stageNotice = loadError ? (
+    <div
+      className="fixed left-1/2 top-3 z-[70] flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-amber-300/45 bg-black/90 px-4 py-2 text-sm font-semibold text-amber-200 shadow-2xl backdrop-blur"
+      role="alert"
+      data-testid="stage-notice"
+    >
+      <span>{loadError}</span>
+      <button
+        aria-label="Скрыть сообщение"
+        className="rounded-full border border-amber-200/40 px-2.5 py-0.5 text-xs font-bold text-amber-100 transition hover:border-amber-200 active:scale-95"
+        onClick={() => setLoadError(null)}
+        type="button"
+      >
+        OK
+      </button>
+    </div>
+  ) : null;
+
+  if (!currentSection) {
+    return (
+      <main className="stage-shell flex min-h-dvh flex-col items-center justify-center gap-6 px-6 text-center text-white" data-style={session.styleId}>
+        <p className="text-xs font-bold uppercase tracking-[0.28em] text-[var(--accent)]">
+          Сценический режим
+        </p>
+        <h1 className="text-4xl font-black">Не удалось показать сессию</h1>
+        <p className="max-w-xl text-neutral-400">
+          В этой сессии нет темы для текущего шага. Откройте карточку в редакторе и соберите её заново.
+        </p>
+        <RouteLink href={editorHref}>Открыть редактор</RouteLink>
+        {stageNotice}
+      </main>
+    );
+  }
+
   const warningActive = shouldShowNextSectionPreview({
     running: playback.running,
     hasNextSection: Boolean(nextStep && nextSection),
     transitionQueued,
     remainingSeconds: playback.remainingSeconds,
-    warningSeconds: currentStep.transitionWarningSeconds,
+    warningSeconds: currentStep?.transitionWarningSeconds ?? 0,
   });
-  const editorHref = sharedPayload
-    ? `/?${SESSION_QUERY_KEY}=${encodeURIComponent(sharedPayload)}`
-    : "/";
 
   function openEditor() {
     if (
@@ -1107,9 +1381,13 @@ export function StageSession() {
         : null,
       roomState: lastRoomState,
     };
-    await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2));
-    setDiagnosticsCopied(true);
-    window.setTimeout(() => setDiagnosticsCopied(false), 2_000);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2));
+      setDiagnosticsCopied(true);
+      window.setTimeout(() => setDiagnosticsCopied(false), 2_000);
+    } catch {
+      setLoadError("Не удалось скопировать диагностику.");
+    }
   }
 
   async function configureNextSession(reuseMusicians: boolean) {
@@ -1130,36 +1408,36 @@ export function StageSession() {
     }
   }
 
-  if (!currentSection) {
-    return null;
-  }
-
   if (guestMode && roomTerminated) {
     return (
-      <main className="stage-shell flex min-h-screen flex-col items-center justify-center px-6 text-center text-white" data-style={session.styleId}>
+      <main className="stage-shell flex min-h-dvh flex-col items-center justify-center gap-6 px-6 text-center text-white" data-style={session.styleId}>
         <p className="text-xs font-bold uppercase tracking-[0.28em] text-[var(--accent)]">Комната закрыта</p>
         <h1 className="mt-5 text-4xl font-black sm:text-6xl">Ведущий завершил сессию</h1>
         <p className="mt-4 max-w-xl text-neutral-400">Для следующего джема понадобится новое приглашение.</p>
+        <RouteLink href={editorHref}>Вернуться к настройкам</RouteLink>
+        {stageNotice}
       </main>
     );
   }
 
   if (guestMode && hostDisconnected) {
     return (
-      <main className="stage-shell flex min-h-screen flex-col items-center justify-center px-6 text-center text-white" data-style={session.styleId}>
+      <main className="stage-shell flex min-h-dvh flex-col items-center justify-center px-6 text-center text-white" data-style={session.styleId}>
         <p className="text-xs font-bold uppercase tracking-[0.28em] text-amber-300">Нет связи с ведущим</p>
         <h1 className="mt-5 text-4xl font-black sm:text-6xl">Сессия поставлена на паузу</h1>
         <p className="mt-4 max-w-xl text-neutral-400">Ждём возвращения ведущего до пяти минут. Переподключаться не нужно.</p>
+        {stageNotice}
       </main>
     );
   }
 
   if (guestMode && lastRoomState?.phase === "waiting") {
     return (
-      <main className="stage-shell flex min-h-screen flex-col items-center justify-center px-6 text-center text-white" data-style={session.styleId}>
+      <main className="stage-shell flex min-h-dvh flex-col items-center justify-center px-6 text-center text-white" data-style={session.styleId}>
         <p className="text-xs font-bold uppercase tracking-[0.28em] text-[var(--accent-cool)]">Музыканты остаются в комнате</p>
         <h1 className="mt-5 text-4xl font-black sm:text-6xl">Ведущий готовит следующий джем</h1>
         <p className="mt-4 max-w-xl text-neutral-400">Новые настройки и аккорды появятся здесь автоматически.</p>
+        {stageNotice}
       </main>
     );
   }
@@ -1176,10 +1454,14 @@ export function StageSession() {
     squareBeatRef.current = 0;
     lastBeatAudioTimeRef.current = null;
     lastScheduledAudioTimeRef.current = null;
+    pendingHandoffRef.current = null;
+    roomResyncPendingRef.current = false;
     setBeatPulse((current) => ({
       beatIndex: 0,
       sequence: current.sequence,
       chordId: null,
+      flashSequence: 0,
+      flashAccent: false,
     }));
     setDepartingSectionId(null);
     transitionQueuedRef.current = false;
@@ -1192,11 +1474,7 @@ export function StageSession() {
   }
 
   async function restartPlayback() {
-    try {
-      await prepareMetronomeAudio();
-    } catch {
-      setLoadError("Не удалось загрузить звук метронома.");
-    }
+    await prepareMetronomeForStart();
     resetPlayback();
     beatIndexRef.current = 0;
     squareBeatRef.current = 0;
@@ -1212,11 +1490,7 @@ export function StageSession() {
   async function togglePlayback() {
     if (startScheduling) return;
     if (!playback.running) {
-      try {
-        await prepareMetronomeAudio();
-      } catch {
-        setLoadError("Не удалось загрузить звук метронома.");
-      }
+      await prepareMetronomeForStart();
       if (!playback.started) {
         beatIndexRef.current = 0;
         squareBeatRef.current = 0;
@@ -1225,6 +1499,7 @@ export function StageSession() {
           beatIndexRef.current,
           activeSession.meter,
         );
+        // Guarded above; a hoisted function declaration does not keep that narrowing.
         const squareBeats = Math.max(
           1,
           currentSection!.bars * beatsPerBar(activeSession.meter),
@@ -1254,8 +1529,7 @@ export function StageSession() {
               Date.parse(synchronized.updatedAt)
             : 0;
           const localDelayMs = Math.max(0, serverLeadMs - roundTripMs / 2);
-          lastPublishedSnapshotRef.current =
-            `playing:${playbackRef.current.stepIndex}`;
+          lastPublishedSnapshotRef.current = `playing:${playbackRef.current.stepIndex}:${roomResyncNonce}`;
           scheduledStartTimerRef.current = window.setTimeout(() => {
             scheduledStartTimerRef.current = null;
             lastBeatAudioTimeRef.current = playBeatSound(beatIndexRef.current);
@@ -1302,9 +1576,24 @@ export function StageSession() {
     setPlayback((current) => nextPlaybackState(current, activeSession));
   }
 
+  function toggleVisualMetronomeMode() {
+    const nextMode = nextVisualMetronomeMode(visualMetronomeMode);
+    if (nextMode === "screen") {
+      // The flash element mounts fresh in this mode: a beat that passed in
+      // another mode was never flashed and must not replay on this press.
+      // Start and resume trigger their own beat in the same update.
+      setBeatPulse((pulse) =>
+        pulse.flashSequence === 0
+          ? pulse
+          : { ...pulse, flashSequence: 0, flashAccent: false },
+      );
+    }
+    setVisualMetronomeMode(nextMode);
+  }
+
   if (playback.completed) {
     return (
-      <main className="stage-shell flex min-h-screen flex-col items-center justify-center px-6 py-10 text-center text-white" data-style={session.styleId}>
+      <main className="stage-shell flex min-h-dvh flex-col items-center justify-center px-6 py-10 text-center text-white" data-style={session.styleId}>
         <p className="text-xs font-bold uppercase tracking-[0.3em] text-[var(--accent)]">
           Джем завершён
         </p>
@@ -1342,9 +1631,16 @@ export function StageSession() {
           )}
         </div>
         {exitChoiceOpen ? (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
-            <div className="w-full max-w-xl rounded-3xl border border-white/15 bg-[#171714] p-6 text-left shadow-2xl sm:p-8">
-              <h2 className="text-3xl font-black">Кто играет следующий джем?</h2>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+            <div
+              aria-labelledby="stage-exit-title"
+              aria-modal="true"
+              className="w-full max-w-xl rounded-3xl border border-white/15 bg-[#171714] p-6 text-left shadow-2xl outline-none sm:p-8"
+              ref={exitDialogRef}
+              role="dialog"
+              tabIndex={-1}
+            >
+              <h2 className="text-3xl font-black" id="stage-exit-title">Кто играет следующий джем?</h2>
               <p className="mt-3 text-sm leading-6 text-neutral-400">Те же музыканты останутся на ведомых экранах и автоматически получат следующую сессию.</p>
               <div className="mt-7 grid gap-3">
                 <button className="rounded-2xl bg-[var(--accent)] px-5 py-4 text-left font-black text-black transition hover:brightness-110 active:scale-[0.99]" onClick={() => void configureNextSession(true)} type="button">Продолжить с теми же музыкантами</button>
@@ -1354,6 +1650,7 @@ export function StageSession() {
             </div>
           </div>
         ) : null}
+        {stageNotice}
       </main>
     );
   }
@@ -1380,16 +1677,19 @@ export function StageSession() {
     <main className="stage-shell flex h-dvh min-h-0 flex-col overflow-hidden px-3 py-3 text-white sm:px-6 sm:py-4" data-style={session.styleId}>
       {visualMetronomeMode === "screen" &&
       playback.running &&
-      beatPulse.sequence ? (
+      beatPulse.flashSequence ? (
         <span
           aria-hidden="true"
-          className={`stage-screen-beat-pulse ${beatPulse.beatIndex === 0 ? "stage-screen-beat-pulse-accent" : "stage-screen-beat-pulse-regular"}`}
+          className={`stage-screen-beat-pulse ${beatPulse.flashAccent ? "stage-screen-beat-pulse-accent" : "stage-screen-beat-pulse-regular"}`}
           data-testid="stage-screen-beat-pulse"
-          key={beatPulse.sequence}
+          key={beatPulse.flashSequence}
         />
       ) : null}
       <header className="stage-header relative z-10 flex flex-none items-center justify-between gap-3">
         <div className="stage-heading min-w-0">
+          <p aria-live="polite" className="sr-only" data-testid="stage-status-live">
+            {stageStatus}
+          </p>
           <p className="stage-kicker truncate text-[0.65rem] font-bold uppercase tracking-[0.22em] text-[var(--accent)] sm:text-xs sm:tracking-[0.28em]">
             {styleDescriptor(session.styleId).name} · {session.bpm} BPM · {session.meter}
             {guestMode ? ` · Ведомый экран · ${roomConnected ? "онлайн" : "подключение…"}` : ""}
@@ -1414,6 +1714,7 @@ export function StageSession() {
                 aria-label={`Единый световой метроном, доля ${beatPulse.beatIndex + 1} из ${totalBeats}`}
                 className="stage-metronome-indicator-shell"
                 data-testid="stage-metronome-indicator"
+                role="img"
               >
                 <span
                   className={`stage-metronome-indicator ${playback.running && beatPulse.sequence ? beatPulse.beatIndex === 0 ? "stage-metronome-indicator-accent" : "stage-metronome-indicator-regular" : ""}`}
@@ -1428,6 +1729,7 @@ export function StageSession() {
                 aria-label={`Метроном, доля ${beatPulse.beatIndex + 1} из ${totalBeats}`}
                 className="flex items-center gap-1.5"
                 data-testid="stage-metronome"
+                role="img"
               >
                 {Array.from({ length: totalBeats }, (_, index) => (
                   <span
@@ -1555,9 +1857,7 @@ export function StageSession() {
             }
             className="stage-control-button rounded-full border border-white/15 px-3 py-2 text-sm font-semibold transition hover:border-[var(--accent-cool)] hover:text-[var(--accent-cool)] sm:px-5 sm:py-3"
             data-testid="visual-metronome-mode-toggle"
-            onClick={() =>
-              setVisualMetronomeMode(nextVisualMetronomeMode)
-            }
+            onClick={toggleVisualMetronomeMode}
             type="button"
           >
             Метроном: {visualMetronomeModeLabel[visualMetronomeMode]}
@@ -1579,7 +1879,7 @@ export function StageSession() {
                   : "Завершить"}
             </span>
           </button>
-          <LiveRoomPanel onCreated={setHostRoom} session={session} />
+          <LiveRoomPanel activeRoom={hostRoom} onCreated={setHostRoom} session={session} />
         </div> : (
           <div className="stage-guest-controls flex min-w-0 items-center gap-2">
             <div className="stage-control-button rounded-full border border-[var(--accent-cool)]/35 px-4 py-2 text-sm font-semibold text-[var(--accent-cool)]">
@@ -1592,7 +1892,7 @@ export function StageSession() {
               }
               className="stage-control-button rounded-full border border-white/15 px-3 py-2 text-sm font-semibold transition hover:border-[var(--accent-cool)] hover:text-[var(--accent-cool)] active:scale-95"
               data-testid="guest-visual-metronome-mode-toggle"
-              onClick={() => setVisualMetronomeMode(nextVisualMetronomeMode)}
+              onClick={toggleVisualMetronomeMode}
               type="button"
             >
               Метроном: {visualMetronomeModeLabel[visualMetronomeMode]}
@@ -1618,11 +1918,16 @@ export function StageSession() {
           )}
         </div>
       </footer>
-      {guestMode && debugEnabled ? (
+      {stageNotice}
+      {debugEnabled ? (
         <aside className="fixed bottom-20 right-3 z-50 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--accent-cool)]/35 bg-black/90 p-3 text-xs shadow-2xl backdrop-blur sm:bottom-24 sm:right-6">
-          <p className="font-bold text-[var(--accent-cool)]">Диагностика ведомого экрана</p>
+          <p className="font-bold text-[var(--accent-cool)]">
+            Диагностика {guestMode ? "ведомого" : "ведущего"} экрана
+          </p>
           <p className="mt-1 text-neutral-400">
-            SSE: {roomConnected ? "онлайн" : "нет связи"} · RTT: {clockRoundTripMs === null ? "—" : `${clockRoundTripMs} мс`} · rev: {lastRoomState?.revision ?? "—"}
+            {guestMode
+              ? `SSE: ${roomConnected ? "онлайн" : "нет связи"} · RTT: ${clockRoundTripMs === null ? "—" : `${clockRoundTripMs} мс`} · rev: ${lastRoomState?.revision ?? "—"}`
+              : `Аудио: ${playback.running ? "работает" : playback.started ? "пауза" : "не запущено"} · подробные тайминги доступны при копировании`}
           </p>
           <button
             className="mt-2 rounded-full border border-white/20 px-3 py-1.5 font-bold transition hover:border-white active:scale-95"

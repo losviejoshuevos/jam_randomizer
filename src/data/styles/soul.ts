@@ -11,7 +11,9 @@ import type {
   SectionLabel,
   WeightedValue,
 } from "@/lib/music/domain/types";
-import { createSeededRandom, deriveSeed, weightedChoice } from "@/lib/music/random";
+import { createSeededRandom, deriveSeed } from "@/lib/music/random";
+import type { PatternSettings } from "@/lib/music/patterns/eligibility";
+import { chooseArchetype } from "./archetype-fit";
 
 export type SoulArchetypeId =
   | "motown-pop"
@@ -194,11 +196,15 @@ const BASE_RULE = {
   requireLoopability: true,
 };
 
-export function resolveSoulStyleProfile(seed: string, requestedArchetypeId?: string): StyleProfile {
+export function resolveSoulStyleProfile(
+  seed: string,
+  requestedArchetypeId?: string,
+  fit?: PatternSettings,
+): StyleProfile {
   const random = createSeededRandom(deriveSeed(seed, "soul:session-profile"));
   const archetypeId = requestedArchetypeId && SOUL_ARCHETYPES.some(({ id }) => id === requestedArchetypeId)
     ? requestedArchetypeId as SoulArchetypeId
-    : weightedChoice(SOUL_ARCHETYPE_WEIGHTS, random);
+    : chooseArchetype(SOUL_ARCHETYPES, random, fit).id;
   const config = soulArchetype(archetypeId);
   return {
     id: "soul",

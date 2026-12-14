@@ -1,5 +1,7 @@
 "use client";
 
+import { MAX_SECTION_CHORDS } from "@/lib/music/structure/develop-phrase";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -7,13 +9,11 @@ import {
   resolveStyleProfile,
   styleDescriptor,
 } from "@/data/styles";
-import type { StyleProfile } from "@/lib/music/domain/style-profile";
 import type {
   Complexity,
   GenerationSettings,
   HarmonicFreedom,
   JamChord,
-  JamSection,
   JamSession,
   Meter,
   Mode,
@@ -23,7 +23,6 @@ import type {
   SectionLabel,
 } from "@/lib/music/domain/types";
 import {
-  generateSession,
   regenerateSessionSections,
   retimeSession,
   sessionForm,
@@ -33,15 +32,35 @@ import {
 import { getAvailableChordDefinitions } from "@/lib/music/harmony/availability";
 import { renderRomanChord } from "@/lib/music/rendering/render-roman-chord";
 import { parseChordSymbol } from "@/lib/music/rendering/parse-chord-symbol";
-import { formatRomanChord } from "@/lib/music/rendering/format-roman-chord";
-import { formatChordDuration } from "@/lib/music/rendering/format-chord-duration";
 import { groupChordsForDisplay } from "@/lib/music/rendering/group-chords-for-display";
+import {
+  applyTimingToSession,
+  canSetChordDuration,
+  createCard,
+  createCardCode,
+  createClientId,
+  formatApproximateTime,
+  formatFallbackNotice,
+  harmonySettingsFromGeneration,
+  recalculateEditedSession,
+  rebuildSectionChords,
+  type ResolvedGenerationSettings,
+  SECTION_LABELS,
+  sectionSettingsFromSession,
+  settingsFromSession,
+  archetypeFit,
+  restorableSectionSettings,
+  restorableSettings,
+} from "@/lib/editor/model";
 import {
   CURRENT_SCHEMA_VERSION,
   MAX_RECENT_SESSIONS,
   type PersistedJamState,
 } from "@/lib/persistence/contracts";
-import { createJamPersistence } from "@/lib/persistence/local-storage";
+import {
+  createJamPersistence,
+  safeStorage,
+} from "@/lib/persistence/local-storage";
 import {
   MAX_MANUAL_BPM,
   MIN_MANUAL_BPM,
@@ -66,6 +85,7 @@ import { publishRoomState } from "@/lib/realtime/room-client";
 import { StylePerformanceGuide } from "@/components/style/style-performance-guide";
 import { QuickStartGuide } from "@/components/onboarding/quick-start-guide";
 import { FieldHelp } from "@/components/ui/field-help";
+import { HarmonySectionCard } from "@/components/editor/harmony-section-card";
 
 const KEYS: PitchClass[] = [
   "C",
@@ -107,13 +127,6 @@ const DEFAULT_SETTINGS: GenerationSettings = {
   },
 };
 
-const SECTION_LABELS: SectionLabel[] = ["A", "B", "C", "D"];
-const SECTION_DESCRIPTIONS: Record<SectionLabel, string> = {
-  A: "Основная тема",
-  B: "Развитие",
-  C: "Бридж",
-  D: "Кода",
-};
 const FORM_PRESETS: Record<string, SectionLabel[]> = {
   ABA: ["A", "B", "A"],
   ABAB: ["A", "B", "A", "B"],
@@ -123,600 +136,15 @@ const FORM_PRESETS: Record<string, SectionLabel[]> = {
 
 const FIELD_CLASS =
   "mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm text-white outline-none transition focus:border-[var(--accent)]";
-const CARD_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const INITIAL_CARD_CODE = "FUNK-START";
 const MIN_SECTION_SECONDS = 30;
 const MAX_SECTION_SECONDS = 1_800;
 const MIN_SECTION_SQUARES = 1;
 const MAX_SECTION_SQUARES = 64;
+const STORAGE_UNAVAILABLE_MESSAGE =
+  "Изменения применены, но браузер не разрешил сохранить сессию на этом устройстве.";
 
 type CopyStatus = "idle" | "copied" | "failed";
-type ResolvedGenerationSettings = GenerationSettings & { bpm: number };
-
-function randomBytes(length: number): Uint8Array {
-  const bytes = new Uint8Array(length);
-  const browserCrypto = globalThis.crypto;
-  if (browserCrypto?.getRandomValues) {
-    return browserCrypto.getRandomValues(bytes);
-  }
-
-  for (let index = 0; index < length; index += 1) {
-    bytes[index] = Math.floor(Math.random() * 256);
-  }
-  return bytes;
-}
-
-function createClientId(): string {
-  const browserCrypto = globalThis.crypto;
-  if (browserCrypto?.randomUUID) return browserCrypto.randomUUID();
-
-  return Array.from(
-    randomBytes(16),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-function createCardCode(styleId = "funk"): string {
-  const bytes = randomBytes(10);
-  const characters = Array.from(
-    bytes,
-    (byte) => CARD_CODE_ALPHABET[byte % CARD_CODE_ALPHABET.length],
-  );
-
-  const styleMarker = styleId
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return `${styleMarker}-${characters.slice(0, 5).join("")}-${characters.slice(5).join("")}`;
-}
-
-function harmonySettingsFromGeneration(
-  settings: GenerationSettings,
-): SectionHarmonySettings {
-  return {
-    key: settings.key,
-    mode: settings.mode,
-    complexity: settings.complexity,
-    harmonicFreedom: settings.harmonicFreedom,
-  };
-}
-
-function sectionSettingsFromSession(
-  session: JamSession,
-  drafts?: Partial<Record<SectionLabel, SectionHarmonySettings>> | null,
-): Record<SectionLabel, SectionHarmonySettings> {
-  const fallback = harmonySettingsFromGeneration(settingsFromSession(session));
-  return Object.fromEntries(
-    SECTION_LABELS.map((label) => [
-      label,
-      drafts?.[label] ??
-        session.sections.find((section) => section.label === label)
-          ?.harmonySettings ??
-        fallback,
-    ]),
-  ) as Record<SectionLabel, SectionHarmonySettings>;
-}
-
-function createCard(
-  seed: string,
-  settings: GenerationSettings,
-  sectionSettings: Record<SectionLabel, SectionHarmonySettings>,
-) {
-  const styleProfile = resolveStyleProfile(settings.styleId, seed);
-  const sessionCode = addArchetypeToSessionCode(
-    seed,
-    styleProfile.archetypeId,
-  );
-  const result = generateSession({
-    seed: sessionCode,
-    settings,
-    styleProfile,
-    sectionSettings,
-  });
-  const resolvedSettings: ResolvedGenerationSettings = {
-    ...settings,
-    bpm: result.value.bpm,
-    timing: { ...settings.timing },
-  };
-
-  return {
-    code: sessionCode,
-    settings: resolvedSettings,
-    session: result.value,
-    usedFallback: result.usedFallback,
-  };
-}
-
-function settingsFromSession(session: JamSession): GenerationSettings {
-  const sectionDurations = Object.fromEntries(
-    SECTION_LABELS.map((label) => {
-      const section = session.sections.find((item) => item.label === label);
-      const durationSeconds = session.timeline.find(
-        (step) => step.sectionId === section?.id,
-      )?.durationSeconds;
-      return [
-        label,
-        {
-          mode: "seconds" as const,
-          seconds: durationSeconds ?? (label === "A" ? 150 : label === "D" ? 60 : 90),
-          squares: RANDOM_SQUARE_RANGES[label].min,
-        },
-      ];
-    }),
-  ) as NonNullable<GenerationSettings["timing"]["sectionDurations"]>;
-  return {
-    styleId: session.styleId,
-    key: session.key,
-    mode: session.mode,
-    bpm: session.bpm,
-    meter: session.meter,
-    complexity: session.complexity,
-    harmonicFreedom: session.harmonicFreedom,
-    timing: {
-      sectionADurationSeconds: session.timeline[0]?.durationSeconds ?? 150,
-      sectionBDurationSeconds: session.timeline[1]?.durationSeconds ?? 90,
-      sectionADurationMode: "seconds",
-      sectionBDurationMode: "seconds",
-      sectionASquares: 16,
-      sectionBSquares: 8,
-      sectionDurations,
-      transitionWarningSeconds: session.transitionWarningSeconds,
-    },
-  };
-}
-
-function rebuildSectionChords(
-  section: JamSection,
-  chords: JamChord[],
-): JamSection {
-  let startBar = 0;
-  const normalizedChords = chords.map((chord) => {
-    const normalized = { ...chord, startBar };
-    startBar += chord.durationBars;
-    return normalized;
-  });
-
-  return {
-    ...section,
-    bars: startBar,
-    chords: normalizedChords,
-  };
-}
-
-function recalculateEditedSession(session: JamSession): JamSession {
-  const timing = settingsFromSession(session).timing;
-  return retimeSession(
-    session,
-    {
-      ...settingsFromSession(session),
-      bpm: session.bpm,
-      meter: session.meter,
-      timing,
-    },
-    resolveStyleProfile(
-      session.styleId,
-      session.seed,
-      session.styleArchetypeId,
-      session.styleChordTreatment,
-    ),
-  );
-}
-
-function formatComplexity(complexity: Complexity): string {
-  return {
-    easy: "простые аккорды",
-    medium: "средние аккорды",
-    advanced: "сложные аккорды",
-  }[complexity];
-}
-
-function formatHarmonicFreedom(freedom: HarmonicFreedom): string {
-  return {
-    strict: "строго в тональности",
-    colorful: "с гармоническими красками",
-    adventurous: "свободная гармония",
-  }[freedom];
-}
-
-function formatApproximateTime(totalSeconds: number): string {
-  const rounded = Math.max(0, Math.round(totalSeconds));
-  const minutes = Math.floor(rounded / 60);
-  const seconds = String(rounded % 60).padStart(2, "0");
-  return `${minutes}:${seconds}`;
-}
-
-const JAZZ_CHORD_INPUT_SUGGESTIONS = [
-  ["", "мажорное трезвучие"],
-  ["m", "минорное трезвучие"],
-  ["min", "минор — альтернативная запись"],
-  ["-", "минор — джазовая запись"],
-  ["6", "мажорный секстаккорд"],
-  ["6/9", "секстаккорд с ноной"],
-  ["7", "доминантсептаккорд"],
-  ["maj7", "большой мажорный септаккорд"],
-  ["M7", "maj7 — альтернативная запись"],
-  ["Δ7", "maj7 — джазовая запись"],
-  ["m7", "минорный септаккорд"],
-  ["min7", "m7 — альтернативная запись"],
-  ["-7", "m7 — джазовая запись"],
-  ["9", "доминантовый нонаккорд"],
-  ["maj9", "большой мажорный нонаккорд"],
-  ["m9", "минорный нонаккорд"],
-  ["11", "ундецимаккорд"],
-  ["m11", "минорный ундецимаккорд"],
-  ["13", "терцдецимаккорд"],
-  ["m13", "минорный терцдецимаккорд"],
-  ["sus2", "аккорд с задержанной второй"],
-  ["sus4", "аккорд с задержанной четвёртой"],
-  ["add9", "трезвучие с добавленной ноной"],
-  ["7b9", "доминанта с пониженной ноной"],
-  ["7#9", "доминанта с повышенной ноной"],
-  ["13sus4", "терцдецимаккорд sus4"],
-  ["m7b5", "полууменьшённый септаккорд"],
-  ["ø7", "m7b5 — джазовая запись"],
-  ["dim", "уменьшённое трезвучие"],
-  ["dim7", "уменьшённый септаккорд"],
-  ["°7", "dim7 — джазовая запись"],
-  ["aug", "увеличенное трезвучие"],
-  ["+", "aug — джазовая запись"],
-] as const;
-
-function ChordCombobox({
-  chordId,
-  label,
-  mode,
-  options,
-  onCommit,
-}: {
-  chordId: string;
-  label: string;
-  mode: Mode;
-  options: { symbol: string; roman: string }[];
-  onCommit: (symbol: string) => boolean;
-}) {
-  const [draft, setDraft] = useState("");
-  const listId = `chord-options-${chordId}`;
-  const rootMatch = /^([A-Ga-g])([#b♯♭]?)/.exec(draft.trim());
-  const inputRoot = rootMatch
-    ? `${rootMatch[1].toUpperCase()}${rootMatch[2] ?? ""}`
-    : null;
-  const suggestions = Array.from(
-    new Map(
-      [
-        ...options.map(({ symbol, roman }) => ({
-          symbol,
-          description: formatRomanChord(roman, mode),
-        })),
-        ...(inputRoot
-          ? JAZZ_CHORD_INPUT_SUGGESTIONS.map(([suffix, description]) => ({
-              symbol: `${inputRoot}${suffix}`,
-              description,
-            }))
-          : []),
-      ].map((suggestion) => [suggestion.symbol, suggestion]),
-    ).values(),
-  );
-
-  function commit(): boolean {
-    const normalized = draft.trim();
-    if (normalized === "") return false;
-    if (onCommit(normalized)) {
-      setDraft("");
-      return true;
-    }
-    setDraft("");
-    return false;
-  }
-
-  return (
-    <div className="mt-1 flex min-w-0 gap-2">
-      <input
-        aria-label={label}
-        autoComplete="off"
-        className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/50 px-2 py-2 text-sm text-white outline-none transition focus:border-[var(--accent)]"
-        list={listId}
-        onChange={(event) => {
-          setDraft(event.target.value);
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter") return;
-          event.preventDefault();
-          if (commit()) event.currentTarget.blur();
-        }}
-        placeholder="Новый аккорд"
-        value={draft}
-      />
-      <datalist id={listId}>
-        {suggestions.map(({ symbol, description }) => (
-          <option key={`${description}-${symbol}`} value={symbol}>
-            {description}
-          </option>
-        ))}
-      </datalist>
-      <button
-        aria-label={`Применить ${label.toLowerCase()}`}
-        className="shrink-0 rounded-lg border border-white/15 px-3 py-2 text-xs font-black text-white transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-        disabled={draft.trim() === ""}
-        onClick={commit}
-        type="button"
-      >
-        OK
-      </button>
-    </div>
-  );
-}
-
-function HarmonySectionCard({
-  section,
-  warningSeconds,
-  settings,
-  onChordChange,
-  onDurationChange,
-  onSplitChord,
-  onMergePair,
-  onAddChord,
-  onRemoveChord,
-  focused,
-  onToggleFocus,
-  styleProfile,
-}: {
-  section: JamSection;
-  warningSeconds: number;
-  settings: GenerationSettings;
-  onChordChange: (sectionId: string, chordId: string, symbol: string) => boolean;
-  onDurationChange: (
-    sectionId: string,
-    chordId: string,
-    durationBars: number,
-  ) => void;
-  onSplitChord: (sectionId: string, chordId: string) => void;
-  onMergePair: (sectionId: string, firstId: string, secondId: string) => void;
-  onAddChord: (sectionId: string) => void;
-  onRemoveChord: (sectionId: string, chordId: string) => void;
-  focused: boolean;
-  onToggleFocus: (label: SectionLabel) => void;
-  styleProfile: StyleProfile;
-}) {
-  const chordOptions = Array.from(
-    new Map(
-      [
-        ...getAvailableChordDefinitions(styleProfile, settings),
-        ...styleProfile.chordVocabulary.filter(({ roman }) =>
-          section.chords.some((chord) => chord.roman === roman),
-        ),
-      ]
-        .map((definition) => [definition.roman, definition]),
-    ).values(),
-  );
-  const chordGroups = groupChordsForDisplay(section.chords);
-  const hasHalfBarPair = chordGroups.some(({ chords }) => chords.length === 2);
-
-  function renderChordEditor(
-    chord: JamChord,
-    index: number,
-    partnerRoman?: string,
-    halfBar = false,
-  ) {
-    const availableOptions = chordOptions.filter(
-      ({ roman }) => roman === chord.roman || roman !== partnerRoman,
-    );
-
-    return (
-      <div
-        className={`flex min-w-0 flex-col justify-center [container-type:inline-size] ${halfBar ? "p-4 text-center sm:p-5" : "overflow-hidden rounded-2xl border border-white/10 bg-[var(--surface)] p-5"}`}
-        key={chord.id}
-      >
-        <div className="flex items-center justify-between text-xs text-[var(--muted)]">
-          <span>{index + 1}</span>
-          {halfBar ? (
-            <span className="font-black uppercase tracking-[0.15em] text-[var(--accent)]">
-              ½ такта
-            </span>
-          ) : (
-            <span className="rounded-full bg-[var(--accent)]/10 px-3 py-1 text-sm font-bold text-[var(--accent)]">
-              {formatChordDuration(chord.durationBars)}
-            </span>
-          )}
-        </div>
-        <p
-          className={`mt-5 min-w-0 whitespace-nowrap font-black leading-none tracking-[-0.04em] ${
-            chord.renderedSymbol.length > 5
-              ? halfBar
-                ? "text-[clamp(1rem,14cqw,2.5rem)]"
-                : "text-[clamp(1rem,16cqw,3rem)]"
-              : halfBar
-                ? "text-[clamp(1.5rem,21cqw,3.25rem)]"
-                : "text-[clamp(1.75rem,22cqw,3.75rem)]"
-          }`}
-        >
-          {chord.renderedSymbol}
-        </p>
-        <p className="mt-3 text-sm font-semibold tracking-[0.12em] text-neutral-400">
-          {formatRomanChord(chord.roman, settings.mode)}
-        </p>
-        <div className="mt-4 block text-left text-xs text-neutral-500">
-          <p>Заменить аккорд</p>
-          <ChordCombobox
-            chordId={chord.id}
-            key={`${chord.id}-${chord.renderedSymbol}`}
-            label={`Аккорд ${section.label}${index + 1}`}
-            mode={settings.mode}
-            onCommit={(symbol) =>
-              onChordChange(section.id, chord.id, symbol)
-            }
-            options={availableOptions.map((definition) => ({
-              symbol: renderRomanChord(
-                definition.roman,
-                settings.key,
-                settings.mode,
-              ),
-              roman: definition.roman,
-            }))}
-          />
-        </div>
-        <div className="mt-3">
-          <label className="block text-left text-xs text-neutral-500">
-            Длительность
-            <select
-              aria-label={`Длительность ${section.label}${index + 1}`}
-              className="mt-1 w-full rounded-lg border border-white/10 bg-black/50 px-2 py-2 text-sm text-white"
-              onChange={(event) =>
-                onDurationChange(
-                  section.id,
-                  chord.id,
-                  Number(event.target.value),
-                )
-              }
-              value={chord.durationBars}
-            >
-              {settings.meter === "4/4" ? (
-                <option value="0.5">½ такта</option>
-              ) : null}
-              <option value="1">1 такт</option>
-              <option value="2">2 такта</option>
-              <option value="4">4 такта</option>
-            </select>
-          </label>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <button
-              aria-hidden={
-                chord.durationBars !== 1 || halfBar || settings.meter !== "4/4"
-              }
-              className={`rounded-lg border border-white/15 px-2 py-2 text-xs font-bold text-white transition hover:border-[var(--accent)] hover:text-[var(--accent)] ${chord.durationBars === 1 && !halfBar && settings.meter === "4/4" ? "visible" : "invisible pointer-events-none"}`}
-              disabled={
-                chord.durationBars !== 1 || halfBar || settings.meter !== "4/4"
-              }
-              onClick={() => onSplitChord(section.id, chord.id)}
-              tabIndex={
-                chord.durationBars === 1 && !halfBar && settings.meter === "4/4"
-                  ? 0
-                  : -1
-              }
-              type="button"
-            >
-              Разбить
-            </button>
-            <button
-              className="rounded-lg border border-red-400/25 px-2 py-2 text-xs font-bold text-red-200 transition hover:border-red-300 hover:bg-red-950/30 disabled:cursor-not-allowed disabled:border-white/5 disabled:text-neutral-700"
-              disabled={section.chords.length <= 1}
-              onClick={() => onRemoveChord(section.id, chord.id)}
-              title={
-                section.chords.length <= 1
-                  ? "В теме должен остаться хотя бы один аккорд"
-                  : "Удалить аккорд"
-              }
-              type="button"
-            >
-              Удалить
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <section
-      className={`jam-card flex min-h-[420px] flex-col rounded-3xl border p-6 transition sm:p-8 xl:p-10 ${focused ? "border-[var(--accent)] shadow-[0_0_32px_rgba(220,255,65,0.10)]" : "border-white/10"}`}
-      data-testid={`harmony-card-${section.label.toLowerCase()}`}
-    >
-      <div className="harmony-card-header flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-[0.28em] text-[var(--accent)]">
-            {styleProfile.name} · Тема {section.label}
-          </p>
-          <p className="mt-2 text-sm text-neutral-500">
-            {SECTION_DESCRIPTIONS[section.label]}
-            {" · "}следующая тема появится за {warningSeconds} сек.
-          </p>
-          <p className="mt-2 text-sm font-semibold text-neutral-300">
-            {section.harmonySettings.key}{" "}
-            {section.harmonySettings.mode === "major" ? "мажор" : "минор"}
-            {" · "}{formatComplexity(section.harmonySettings.complexity)}{" · "}
-            {formatHarmonicFreedom(section.harmonySettings.harmonicFreedom)}
-          </p>
-        </div>
-        <div className="harmony-card-actions flex items-center gap-2">
-          <button
-            className="rounded-full border border-white/15 px-4 py-2 text-sm font-bold text-white transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:border-white/5 disabled:text-neutral-600"
-            disabled={section.chords.length >= 8}
-            onClick={() => onAddChord(section.id)}
-            title={
-              section.chords.length >= 8
-                ? "В теме уже максимальные 8 аккордов"
-                : "Добавить аккорд в конец темы"
-            }
-            type="button"
-          >
-            + Аккорд
-          </button>
-          <button
-            aria-pressed={focused}
-            className={`rounded-full border px-4 py-2 text-sm font-bold transition ${focused ? "border-[var(--accent)] bg-[var(--accent)] text-black" : "border-white/15 text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"}`}
-            onClick={() => onToggleFocus(section.label)}
-            type="button"
-          >
-            {focused ? "Настраивается" : "Настроить отдельно"}
-          </button>
-          <div className="rounded-full border border-white/15 px-4 py-2 text-sm text-[var(--muted)]">
-            {formatChordDuration(section.bars)}
-          </div>
-        </div>
-      </div>
-
-      <div className={`my-auto grid gap-4 py-8 sm:grid-cols-2 ${hasHalfBarPair ? "2xl:grid-cols-3" : "2xl:grid-cols-4"}`}>
-        {chordGroups.map((group) =>
-          group.chords.length === 2 ? (
-            <div
-              className="min-w-0 overflow-hidden rounded-2xl border border-white/15 bg-[var(--surface)]"
-              key={group.id}
-            >
-              <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-                <span className="text-xs font-bold uppercase tracking-[0.16em] text-neutral-500">
-                  Один такт · две смены
-                </span>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-[var(--accent)]/10 px-3 py-1 text-sm font-black text-[var(--accent)]">
-                    1 такт
-                  </span>
-                  <button
-                    className="rounded-full border border-white/15 px-3 py-1 text-xs font-bold text-white hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                    onClick={() =>
-                      onMergePair(
-                        section.id,
-                        group.chords[0]!.id,
-                        group.chords[1]!.id,
-                      )
-                    }
-                    type="button"
-                  >
-                    Объединить
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 divide-x divide-white/10">
-                {renderChordEditor(
-                  group.chords[0]!,
-                  group.startIndex,
-                  group.chords[1]?.roman,
-                  true,
-                )}
-                {renderChordEditor(
-                  group.chords[1]!,
-                  group.startIndex + 1,
-                  group.chords[0]?.roman,
-                  true,
-                )}
-              </div>
-            </div>
-          ) : (
-            renderChordEditor(group.chords[0]!, group.startIndex)
-          ),
-        )}
-      </div>
-    </section>
-  );
-}
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -740,7 +168,7 @@ async function copyText(text: string): Promise<void> {
   }
 }
 
-export function FunkGenerator() {
+export function SessionEditor() {
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [appliedTimingSettings, setAppliedTimingSettings] =
     useState(DEFAULT_SETTINGS);
@@ -863,7 +291,7 @@ export function FunkGenerator() {
     const heartbeat = () => {
       void publishRoomState(activeRoom.roomId, activeRoom.hostToken, {
         heartbeat: true,
-      });
+      }).catch(() => {});
     };
     heartbeat();
     const timer = window.setInterval(heartbeat, 10_000);
@@ -872,31 +300,30 @@ export function FunkGenerator() {
 
   useEffect(() => {
     const restoreTimer = window.setTimeout(() => {
-      const loaded = createJamPersistence(window.localStorage).load();
-
-      if (!loaded.ok) {
-        setPersistenceMessage(
-          "Не удалось восстановить локально сохранённую сессию.",
-        );
-        return;
-      }
-
+      const loaded = createJamPersistence(
+        safeStorage(() => window.localStorage),
+      ).load();
+      const stored = loaded.ok ? loaded.value : null;
       const payload = new URLSearchParams(window.location.search).get(
         SESSION_QUERY_KEY,
       );
+
+      // A link is self-contained, so it is imported even when local storage is damaged.
+      // A broken link must stay visible after the local session is restored below.
+      let importFailure: string | null = null;
       if (payload) {
         try {
           const importedSession = decodeSessionPayload(payload);
           const importedSettings = settingsFromSession(importedSession);
           const importedSectionSettings = sectionSettingsFromSession(importedSession);
-          const nextRecent = [importedSession, ...(loaded.value?.recentSessions ?? [])]
+          const nextRecent = [importedSession, ...(stored?.recentSessions ?? [])]
             .filter(
               (item, index, items) =>
                 items.findIndex(({ id }) => id === item.id) === index,
             )
             .slice(0, MAX_RECENT_SESSIONS);
           setRecentSessions(nextRecent);
-          setFavoriteSessions(loaded.value?.favoriteSessions ?? []);
+          setFavoriteSessions(stored?.favoriteSessions ?? []);
           setSettings(importedSettings);
           setAppliedTimingSettings(importedSettings);
           setSectionSettings(importedSectionSettings);
@@ -909,11 +336,13 @@ export function FunkGenerator() {
             session: importedSession,
             usedFallback: false,
           });
-          createJamPersistence(window.localStorage).save({
+          createJamPersistence(
+            safeStorage(() => window.localStorage),
+          ).save({
             schemaVersion: CURRENT_SCHEMA_VERSION,
             currentSession: importedSession,
             recentSessions: nextRecent,
-            favoriteSessions: loaded.value?.favoriteSessions ?? [],
+            favoriteSessions: stored?.favoriteSessions ?? [],
             latestSettings: importedSettings,
             latestSectionSettings: importedSectionSettings,
             appliedTimingSettings: importedSettings,
@@ -923,30 +352,43 @@ export function FunkGenerator() {
           setPersistenceMessage("Сессия импортирована из ссылки.");
           return;
         } catch (importError) {
-          setPersistenceMessage(
+          importFailure =
             importError instanceof Error
               ? importError.message
-              : "Не удалось импортировать сессию из ссылки.",
+              : "Не удалось импортировать сессию из ссылки.";
+          setPersistenceMessage(importFailure);
+        }
+      }
+
+      if (!loaded.ok) {
+        if (!payload) {
+          setPersistenceMessage(
+            "Не удалось восстановить локально сохранённую сессию.",
           );
         }
+        return;
       }
 
       setRecentSessions(loaded.value?.recentSessions ?? []);
       setFavoriteSessions(loaded.value?.favoriteSessions ?? []);
 
       if (loaded.value?.currentSession) {
-        const restoredSettings =
-          loaded.value.latestSettings ??
-          settingsFromSession(loaded.value.currentSession);
+        const { currentSession } = loaded.value;
+        const restoredSettings = restorableSettings(
+          loaded.value.latestSettings,
+          currentSession,
+        );
         setSettings(restoredSettings);
         setAppliedTimingSettings(
-          loaded.value.appliedTimingSettings ??
-            settingsFromSession(loaded.value.currentSession),
+          restorableSettings(
+            loaded.value.appliedTimingSettings,
+            currentSession,
+          ),
         );
         setSectionSettings(
-          sectionSettingsFromSession(
-            loaded.value.currentSession,
+          restorableSectionSettings(
             loaded.value.latestSectionSettings,
+            currentSession,
           ),
         );
         if (typeof restoredSettings.bpm === "number") {
@@ -955,15 +397,15 @@ export function FunkGenerator() {
         }
         syncTimingInputs(restoredSettings);
         setCard({
-          code: loaded.value.currentSession.seed,
+          code: currentSession.seed,
           settings: {
             ...restoredSettings,
-            bpm: loaded.value.currentSession.bpm,
+            bpm: currentSession.bpm,
           },
-          session: loaded.value.currentSession,
+          session: currentSession,
           usedFallback: false,
         });
-        setPersistenceMessage(null);
+        setPersistenceMessage(importFailure);
       }
     }, 0);
 
@@ -976,6 +418,7 @@ export function FunkGenerator() {
     addToFront = true,
     nextSectionSettings = sectionSettings,
     nextAppliedTimingSettings = appliedTimingSettings,
+    statusNote: string | null = null,
   ) {
     const nextRecent = [
       ...(addToFront ? [session] : []),
@@ -999,12 +442,14 @@ export function FunkGenerator() {
       appliedTimingSettings: nextAppliedTimingSettings,
       selectedTheme: "dark",
     };
-    const saved = createJamPersistence(window.localStorage).save(persistedState);
+    const saved = createJamPersistence(
+      safeStorage(() => window.localStorage),
+    ).save(persistedState);
     setRecentSessions(nextRecent);
     setPersistenceMessage(
-      saved.ok
-        ? null
-        : "Изменения применены, но браузер не разрешил сохранить сессию на этом устройстве.",
+      [saved.ok ? null : STORAGE_UNAVAILABLE_MESSAGE, statusNote]
+        .filter(Boolean)
+        .join(" ") || null,
     );
   }
 
@@ -1030,14 +475,16 @@ export function FunkGenerator() {
       code,
       session: identifiedSession,
     }));
+    // The message travels through the save so that a refused storage keeps
+    // its warning in front of it.
     saveCurrentSession(
       identifiedSession,
       settings,
       true,
       nextSectionSettings,
       nextAppliedTimingSettings,
+      message,
     );
-    setPersistenceMessage(message);
     setCopyStatus("idle");
   }
 
@@ -1072,7 +519,9 @@ export function FunkGenerator() {
       ? favoriteSessions.filter(({ id }) => id !== session.id)
       : [session, ...favoriteSessions].slice(0, 100);
     setFavoriteSessions(nextFavorites);
-    createJamPersistence(window.localStorage).save({
+    const saved = createJamPersistence(
+      safeStorage(() => window.localStorage),
+    ).save({
       schemaVersion: CURRENT_SCHEMA_VERSION,
       currentSession: card.session,
       recentSessions,
@@ -1082,7 +531,13 @@ export function FunkGenerator() {
       appliedTimingSettings,
       selectedTheme: "dark",
     });
-    setPersistenceMessage(exists ? "Удалено из избранного." : "Сохранено в избранное.");
+    setPersistenceMessage(
+      !saved.ok
+        ? STORAGE_UNAVAILABLE_MESSAGE
+        : exists
+          ? "Удалено из избранного."
+          : "Сохранено в избранное.",
+    );
   }
 
   function generateNewHarmony() {
@@ -1100,6 +555,10 @@ export function FunkGenerator() {
         baseCode,
         regeneratingWholeSession ? undefined : card.session.styleArchetypeId,
         regeneratingWholeSession ? undefined : card.session.styleChordTreatment,
+        // A kept sub-style is already fixed; a new one is drawn for this harmony.
+        regeneratingWholeSession
+          ? archetypeFit(settings, sectionSettings)
+          : undefined,
       );
       const code = addArchetypeToSessionCode(
         baseCode,
@@ -1154,6 +613,7 @@ export function FunkGenerator() {
         } satisfies ResolvedGenerationSettings,
         session: retimedSession,
         usedFallback: result.usedFallback,
+        fallbackReasons: result.fallbackReasons,
       };
       setCard(nextCard);
       setAppliedTimingSettings(settings);
@@ -1163,6 +623,7 @@ export function FunkGenerator() {
         true,
         sectionSettings,
         settings,
+        formatFallbackNotice(result.usedFallback, result.fallbackReasons),
       );
       setError(null);
       setCopyStatus("idle");
@@ -1191,7 +652,11 @@ export function FunkGenerator() {
   }
 
   function applyTimingSettings() {
-    const nextSession = retimeSession(card.session, settings, currentStyleProfile);
+    const nextSession = applyTimingToSession(
+      card.session,
+      settings,
+      currentStyleProfile,
+    );
     const nextSettings: ResolvedGenerationSettings = {
       ...card.settings,
       bpm: nextSession.bpm,
@@ -1294,7 +759,7 @@ export function FunkGenerator() {
       ({ id }) => id === sectionId,
     );
     if (!targetSection || ![0.5, 1, 2, 4].includes(durationBars)) return;
-    if (settings.meter === "3/4" && durationBars === 0.5) {
+    if (!canSetChordDuration(card.session, durationBars)) {
       setError("Половина такта доступна только в размере 4/4.");
       return;
     }
@@ -1334,7 +799,7 @@ export function FunkGenerator() {
   }
 
   function splitChord(sectionId: string, chordId: string) {
-    if (settings.meter !== "4/4") {
+    if (!canSetChordDuration(card.session, 0.5)) {
       setError("Деление такта пополам доступно только в размере 4/4.");
       return;
     }
@@ -1343,6 +808,10 @@ export function FunkGenerator() {
     );
     const targetChord = targetSection?.chords.find(({ id }) => id === chordId);
     if (!targetSection || !targetChord || targetChord.durationBars !== 1) return;
+    if (targetSection.chords.length >= MAX_SECTION_CHORDS) {
+      setError(`В одной теме может быть не больше ${MAX_SECTION_CHORDS} аккордов.`);
+      return;
+    }
     const draftSettings = sectionSettings[targetSection.label];
     const editingSettings: ResolvedGenerationSettings = {
       ...card.settings,
@@ -1397,8 +866,8 @@ export function FunkGenerator() {
       ({ id }) => id === sectionId,
     );
     if (!targetSection) return;
-    if (targetSection.chords.length >= 8) {
-      setError("В одной теме может быть не больше 8 аккордов.");
+    if (targetSection.chords.length >= MAX_SECTION_CHORDS) {
+      setError(`В одной теме может быть не больше ${MAX_SECTION_CHORDS} аккордов.`);
       return;
     }
 
@@ -1636,7 +1105,7 @@ export function FunkGenerator() {
             seed: code,
             styleProfile: currentStyleProfile,
           })
-        : { value: card.session, usedFallback: false };
+        : { value: card.session, usedFallback: false, fallbackReasons: [] };
       const formed = setSessionForm(generated.value, nextForm);
       const retimed = retimeSession(
         formed,
@@ -1650,7 +1119,15 @@ export function FunkGenerator() {
       if (!nextForm.includes(activeSettingsLabel)) {
         setActiveSettingsLabel(nextForm[0] ?? "A");
       }
-      commitCardMutation(retimed, `Форма ${nextForm.join("")} применена.`);
+      commitCardMutation(
+        retimed,
+        [
+          `Форма ${nextForm.join("")} применена.`,
+          formatFallbackNotice(generated.usedFallback, generated.fallbackReasons),
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
       setError(null);
     } catch (formError) {
       setError(
@@ -1720,7 +1197,9 @@ export function FunkGenerator() {
         appliedTimingSettings,
         selectedTheme: "dark",
       };
-      createJamPersistence(window.localStorage).save(persistedState);
+      createJamPersistence(
+        safeStorage(() => window.localStorage),
+      ).save(persistedState);
       return next;
     });
   }
@@ -1826,9 +1305,9 @@ export function FunkGenerator() {
 
             <div className="text-sm text-[var(--muted)]">
               <div className="flex items-center">
-                <label htmlFor="chord-complexity">Сложность аккордов</label>
-                <FieldHelp label="Сложность аккордов">
-                  Определяет строение аккордов: от обычных трезвучий до аккордов с септимами, 9, 11 и 13 ступенями. Сами гармонические переходы эта настройка не меняет.
+                <label htmlFor="chord-complexity">Сложность гармонии</label>
+                <FieldHelp label="Сложность гармонии">
+                  Развивает последовательность и звучание аккордов: добавляет варианты фраз, подходы и контраст с учётом жанра. Высокий уровень сохраняет место для простых опор и повторений.
                 </FieldHelp>
               </div>
               <select
@@ -2222,10 +1701,10 @@ export function FunkGenerator() {
               onSplitChord={splitChord}
               onToggleFocus={toggleFocus}
               section={section}
+              session={card.session}
               styleProfile={currentStyleProfile}
               settings={{
                 ...card.settings,
-                meter: settings.meter,
                 ...section.harmonySettings,
                 complexity: sectionSettings[section.label].complexity,
                 harmonicFreedom:
